@@ -1,0 +1,30 @@
+# Runtime data, local media, credentials, and backups (NEVER commit)
+data/*
+!data/.gitkeep
+
+# Virtual environments & caches
+.venv/
+.venv_win/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local compiled binaries & install sentinels
+bin/
+.deps_installed*
+
+# Logs, PIDs, temporary & corrupt backups
+*.log
+*.log.old
+*.pid
+*.tmp
+*.bak
+*.corrupt*
+.env
+.env.local
+
+# OS metadata
+.DS_Store
+Thumbs.db

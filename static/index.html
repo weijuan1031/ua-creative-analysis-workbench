@@ -1,0 +1,1223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="xj-workbench" content="1" />
+  <title>创意买量拉片工作台 · 创意诊断中心</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23165DFF'/%3E%3Cpath d='M12 9.5L22.5 16L12 22.5V9.5Z' fill='%23FFFFFF'/%3E%3Crect x='8.5' y='9.5' width='2.2' height='13' rx='1' fill='%2394BFFF'/%3E%3C/svg%3E" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("xj_theme");
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.dataset.theme = saved;
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/style.css?v=20261208b" />
+</head>
+<body>
+  <!-- Full-window drag overlay -->
+  <div id="dragOverlay" class="drag-overlay hidden">
+    <div class="drag-overlay-box">
+      <div class="drag-icon" aria-hidden="true">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      </div>
+      <h2>松开鼠标，立即开始拉片诊断</h2>
+      <p>自动抽帧、声浪曲线与强音效检测、OCR 与口播时间轴对齐，生成结构化买量拆解报告</p>
+    </div>
+  </div>
+
+  <!-- Ocean Engine 52px Topbar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left" id="brandHome" title="返回工作台首页" role="button" tabindex="0">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="2.5" y="3" width="2" height="10" rx="0.5" fill="#94BFFF"/><path d="M6.2 3.2L13.8 8L6.2 12.8V3.2Z" fill="#FFFFFF"/></svg>
+        </div>
+        <span class="brand-title">创意买量拉片工作台</span>
+        <span id="envModeBadge" class="env-mode-badge hidden">测试版</span>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <span class="brand-sub">创意诊断中心</span>
+      </div>
+
+      <!-- Compact search mount when a report is open -->
+      <div id="topbarSearchMount" class="topbar-search-mount hidden"></div>
+
+      <div class="topbar-right">
+        <button id="extStatusBtn" class="status-chip clickable" type="button" title="Chrome 伴侣扩展状态">
+          <span id="extStatusDot" class="status-dot dot-warn"></span>
+          <span id="extStatusText">MKT 伴侣</span>
+        </button>
+        <button id="ollamaStatusBtn" class="status-chip clickable" type="button" title="当前视觉诊断引擎">
+          <span id="engineStatusDot" class="status-dot dot-brand"></span>
+          <span id="engineStatusText">同步引擎中…</span>
+        </button>
+        <button id="themeToggleBtn" class="icon-btn" type="button" title="切换暗色审片模式" aria-label="切换浅色或暗色主题">
+          <svg id="themeIconMoon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.8A5.8 5.8 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3Z"/></svg>
+          <svg id="themeIconSun" class="hidden" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9"/></svg>
+        </button>
+        <button id="batchesBtn" class="nav-btn hidden" type="button" title="好素材资产库与复盘合集档案">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="5" height="5" rx="1"/><rect x="9" y="2.5" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="4.5" rx="1"/><rect x="9" y="9" width="5" height="4.5" rx="1"/></svg>
+          <span>好素材库</span>
+          <span id="batchesLiveBadge" class="batch-nav-pill mono-num hidden"></span>
+        </button>
+        <button id="historyBtn" class="nav-btn" type="button">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/></svg>
+          <span>历史记录</span>
+        </button>
+        <button id="settingsBtn" class="nav-btn nav-btn-primary" type="button">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.4" fill="currentColor"/></svg>
+          <span>引擎设置</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Home Launchpad Search Workspace (hidden cleanly when report is open) -->
+    <section id="searchSection" class="search-section hero-mode">
+      <div class="hero-copy">
+        <div class="hero-eyebrow">创意诊断 · 买量素材与抖音爆款工作台</div>
+        <h1>输入设计 ID、MKT 链接、抖音视频链接或拖入 MP4，快速完成结构化拆解</h1>
+        <p>买量模式聚焦前 3 秒钩子与转化节奏；抖音模式采用粗粒度抽帧，重点拆解前 10 秒吸睛机制、真实高赞热评爆梗、用户心理与起量逻辑。</p>
+      </div>
+
+      <div id="heroSearchMount" class="hero-search-mount">
+        <form id="analyzeForm" class="search-card">
+          <div id="contentModeBar" class="search-mode-bar" role="radiogroup" aria-label="拆解模式切换">
+            <div class="mode-seg-group">
+              <button type="button" class="mode-seg-btn is-active" data-mode="auto">智能判别</button>
+              <button type="button" class="mode-seg-btn" data-mode="buying_ad">游戏买量广告</button>
+              <button type="button" class="mode-seg-btn" data-mode="douyin_viral">泛娱乐热点</button>
+            </div>
+            <span id="contentModeHint" class="mode-seg-hint">自动识别视频内容：游戏买量广告（含竞品抖音链接）走前 3s 精细拉片，泛娱乐热点走前 10s 粗拆</span>
+          </div>
+
+          <div class="search-input-row">
+            <select id="compactModeSelect" class="compact-mode-select" aria-label="拆解类型选择" title="选择按游戏买量广告或泛娱乐热点拆解">
+              <option value="auto">智能判别</option>
+              <option value="buying_ad">买量广告</option>
+              <option value="douyin_viral">泛娱乐热点</option>
+            </select>
+            <span class="search-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.2" cy="7.2" r="4.8"/><path d="M13.8 13.8l-3.1-3.1"/></svg>
+            </span>
+            <input
+              id="queryInput"
+              type="text"
+              autocomplete="off"
+              placeholder="输入设计 ID、MKT 网址、抖音分享链接（v.douyin.com…），或拖入本地 MP4…"
+            />
+            <label class="upload-pill" title="选择本地视频或图片素材">
+              <input id="fileInput" type="file" accept="video/*,image/*" hidden />
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10.2v2.5a1.3 1.3 0 0 1-1.3 1.3H3.3A1.3 1.3 0 0 1 2 12.7v-2.5"/><polyline points="11 5.5 8 2.5 5 5.5"/><line x1="8" y1="2.5" x2="8" y2="10.2"/></svg>
+              <span class="upload-pill-label">选视频</span>
+            </label>
+            <button id="submitBtn" type="submit" class="analyze-btn">开始诊断</button>
+          </div>
+
+          <div id="filePreviewBar" class="file-preview-bar hidden">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6.8 6.2L10 8l-3.2 1.8V6.2Z"/></svg>
+            <span id="filePreviewName" class="file-pill-name"></span>
+            <span id="filePreviewSize" class="file-pill-size mono-num"></span>
+            <button id="clearFileBtn" type="button" class="clear-file-btn">移除</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="sample-chips" id="sampleChips">
+        <button id="openBatchCreateBtn" type="button" class="chip-btn chip-btn-brand hidden">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M2.5 8h7.5M2.5 12h6M12 9.5v4M10 11.5h4"/></svg>
+          <span>批量输 ID 后台跑 · 建分享会合集</span>
+        </button>
+        <span class="sample-label">示范快检：</span>
+        <button type="button" class="chip-btn" data-demo="100002">
+          <span class="tag-code mono-num">100002</span>
+          <span>隐藏路线解说</span>
+        </button>
+        <button type="button" class="chip-btn" data-demo="demo_arena">
+          <span class="tag-code mono-num">100001</span>
+          <span>擂台比武 · 紫衣侠女飞踹</span>
+        </button>
+      </div>
+
+      <!-- Review Collections / Sharing Meeting Groups -->
+      <div id="homeBatchesSection" class="home-batches-section hidden">
+        <div class="home-recent-head">
+          <span class="home-recent-title">复盘合集 · 分享会直投</span>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <button id="homeNewBatchBtn" type="button" class="link-btn">+ 新建批量合集</button>
+            <button id="homeViewAllBatchesBtn" type="button" class="link-btn">全部合集</button>
+          </div>
+        </div>
+        <div id="homeBatchesGrid" class="home-batches-grid"></div>
+      </div>
+
+      <!-- Recent Diagnoses Workbench Block -->
+      <div id="homeRecentSection" class="home-recent-section hidden">
+        <div class="home-recent-head">
+          <span class="home-recent-title">最近诊断记录</span>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <button id="homeOpenLibraryBtn" type="button" class="link-btn hidden">进入好素材整理库</button>
+            <button id="homeViewAllHistoryBtn" type="button" class="link-btn">查看全部记录</button>
+          </div>
+        </div>
+        <div id="homeRecentGrid" class="home-recent-grid"></div>
+      </div>
+    </section>
+
+    <!-- Live Job Progress -->
+    <section id="loadingSection" class="loading-card hidden">
+      <div class="loading-top-row">
+        <div class="spinner" aria-hidden="true"></div>
+        <div class="loading-copy">
+          <h3 id="loadingTitle">正在进入诊断队列…</h3>
+          <p id="loadingSub">场景切镜抽帧、声浪峰值检测与视觉逻辑拆解</p>
+        </div>
+        <div class="job-meta-pills">
+          <span id="jobBatchPill" class="tag tag-brand mono-num hidden"></span>
+          <span id="jobRetryPill" class="tag tag-warn mono-num hidden"></span>
+          <span id="jobElapsedPill" class="tag tag-neutral mono-num">已耗时 0.0s</span>
+          <span id="jobPctText" class="job-pct mono-num">0%</span>
+        </div>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill" style="width:2%"></div>
+      </div>
+    </section>
+
+    <!-- Job Failure Retry Banner -->
+    <section id="jobErrorCard" class="error-retry-card hidden">
+      <div class="error-retry-left">
+        <svg class="error-retry-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><line x1="8" y1="5" x2="8" y2="8.5"/><circle cx="8" cy="11" r="0.6" fill="currentColor"/></svg>
+        <div>
+          <div class="error-retry-title">视觉诊断未完成</div>
+          <div id="jobErrorMsg" class="error-retry-msg"></div>
+        </div>
+      </div>
+      <div class="report-actions">
+        <button id="retryJobBtn" type="button" class="action-btn action-primary">立即重试（复用原片）</button>
+        <button id="errorOpenSettingsBtn" type="button" class="action-btn">检查引擎设置</button>
+      </div>
+    </section>
+
+    <!-- Full-Page Permanent Asset Library & Archive Organizer -->
+    <section id="libraryViewSection" class="library-view-section hidden">
+      <div class="library-header-card">
+        <div class="library-header-left">
+          <div class="batch-title-row">
+            <button id="libBackHomeBtn" type="button" class="mini-btn">返回首页</button>
+            <h2>好素材资产库</h2>
+            <span id="libSummaryPill" class="tag tag-brand mono-num">加载归档统计中…</span>
+          </div>
+          <div class="asset-meta-line">所有分析过的好素材与历次周会趋势报告均永久留存在本工作台（并按日自动快照备份），自动按流派与月份整理归档</div>
+        </div>
+        <div class="report-actions">
+          <button id="libNewBatchBtn" type="button" class="action-btn action-primary">+ 新建批量复盘合集</button>
+        </div>
+      </div>
+
+      <div class="library-tabs-bar" role="tablist" aria-label="好素材资产库视角切换">
+        <button type="button" class="library-tab is-active" data-lib-tab="assets" role="tab" aria-selected="true">
+          <span>好素材分类整理</span>
+          <span id="libTabAssetsCount" class="tab-count mono-num">0</span>
+        </button>
+        <button type="button" class="library-tab" data-lib-tab="batches" role="tab" aria-selected="false">
+          <span>复盘合集档案</span>
+          <span id="libTabBatchesCount" class="tab-count mono-num">0</span>
+        </button>
+      </div>
+
+      <!-- Tab 1: Organized Good Assets Library -->
+      <div id="libAssetsPane" class="lib-pane">
+        <div class="lib-filter-card">
+          <div class="lib-filter-row">
+            <input id="libAssetSearch" type="text" class="lib-search-input" placeholder="搜视频 ID、设计 ID、素材标题、编导名（如设计师A/设计师B）或钩子关键词…" />
+            <button id="libStarOnlyBtn" type="button" class="lib-toggle-pill" aria-pressed="false">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><polygon points="8,1.8 9.9,5.7 14.2,6.3 11.1,9.3 11.8,13.6 8,11.6 4.2,13.6 4.9,9.3 1.8,6.3 6.1,5.7"/></svg>
+              <span>仅看星标好素材</span>
+            </button>
+            <select id="libMonthSelect" class="lib-select" aria-label="按月份筛选">
+              <option value="">全部月份</option>
+            </select>
+            <select id="libAudioSelect" class="lib-select" aria-label="按声画类型筛选">
+              <option value="">全部声画</option>
+              <option value="vo">口播 / 台词</option>
+              <option value="non_vo">无口播纯实机</option>
+            </select>
+            <select id="libOrientSelect" class="lib-select" aria-label="按画幅筛选">
+              <option value="">全部画幅</option>
+              <option value="横屏">横屏</option>
+              <option value="竖屏">竖屏</option>
+            </select>
+            <select id="libGroupSelect" class="lib-select" aria-label="整理分组方式">
+              <option value="category">按分类整理</option>
+              <option value="month">按月份归档</option>
+              <option value="flat">平铺网格</option>
+            </select>
+          </div>
+          <div class="lib-filter-row lib-filter-row-sub">
+            <div id="libCatPills" class="lib-cat-pills"></div>
+            <div class="lib-filter-right">
+              <span id="libMatchCountText" class="muted-small mono-num"></span>
+              <button id="libCopyWeeklyBriefBtn" type="button" class="mini-btn" title="按「设计ID | 素材名 | 素材节奏逻辑」3 列复制，贴飞书表格自动分列">复制周报表格</button>
+              <button id="libBuildBatchFromFilterBtn" type="button" class="mini-btn lib-build-btn">将当前筛选建为趋势合集</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="libAssetsContainer" class="lib-groups-wrap"></div>
+      </div>
+
+      <!-- Tab 2: Archived Review Batches -->
+      <div id="libBatchesPane" class="lib-pane hidden">
+        <div class="lib-filter-card">
+          <div class="lib-filter-row">
+            <input id="libBatchSearch" type="text" class="lib-search-input" placeholder="搜复盘合集名称、备注或主趋势关键词…" />
+            <div id="libBatchCatPills" class="lib-cat-pills"></div>
+            <select id="libBatchMonthSelect" class="lib-select" aria-label="按合集月份筛选">
+              <option value="">全部月份</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="libBatchesContainer" class="lib-groups-wrap"></div>
+      </div>
+    </section>
+
+    <!-- Batch Collection / Sharing Meeting Dashboard -->
+    <section id="batchViewSection" class="batch-view-section hidden">
+      <div class="batch-header-card">
+        <div class="batch-header-left">
+          <div class="batch-title-row">
+            <button id="batchBackLibraryBtn" type="button" class="mini-btn">好素材库</button>
+            <button id="batchBackHomeBtn" type="button" class="mini-btn">首页</button>
+            <h2 id="batchViewTitle">素材复盘合集</h2>
+            <span id="batchViewStatusPill" class="tag tag-brand mono-num"></span>
+            <select id="batchCategorySelect" class="inline-cat-select" aria-label="合集归档分类" title="更改合集归档分类">
+              <option value="周会复盘">周会复盘</option>
+              <option value="月度复盘">月度复盘</option>
+              <option value="爆量好素材">爆量好素材</option>
+              <option value="竞品拆解">竞品拆解</option>
+              <option value="热点参考">热点参考</option>
+              <option value="专题归档">专题归档</option>
+            </select>
+            <button id="renameBatchBtn" type="button" class="mini-btn" title="重命名合集">重命名</button>
+          </div>
+          <div id="batchViewMetaLine" class="asset-meta-line mono-num"></div>
+          <div id="batchViewNoteLine" class="batch-note-line hidden"></div>
+        </div>
+        <div class="report-actions">
+          <button id="retryBatchFailedBtn" type="button" class="action-btn action-primary hidden">重试未成功</button>
+          <button id="refreshBatchTrendBtn" type="button" class="action-btn action-primary">刷新趋势洞察</button>
+          <button id="appendBatchBtn" type="button" class="action-btn">+ 追加素材</button>
+          <button id="copyWeeklyBriefBtn" type="button" class="action-btn" title="按「设计ID | 素材名 | 素材节奏逻辑」3 列制表符复制，贴飞书表格/Excel 自动分 3 列">复制周报表格</button>
+          <a id="exportBatchCsvLink" href="#" class="action-btn" title="导出 3 列标准表格文件（设计ID / 素材名 / 素材节奏逻辑），Excel 与飞书可直接打开">导出表格</a>
+          <button id="copyBatchLinkBtn" type="button" class="action-btn" title="复制本合集网页直达链接发给同事">复制链接</button>
+          <button id="pinBatchBtn" type="button" class="action-btn" title="置顶到好素材库顶部">置顶</button>
+          <button id="deleteBatchBtn" type="button" class="action-btn">删除合集</button>
+        </div>
+      </div>
+
+      <div id="batchLiveBar" class="batch-live-bar hidden">
+        <div class="batch-live-top">
+          <span class="spinner" aria-hidden="true" style="width:14px;height:14px;border-width:2px;"></span>
+          <span id="batchLiveText" class="batch-live-text">正在后台 4 路并发诊断中…</span>
+          <span id="batchLivePct" class="mono-num batch-live-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="batchLiveFill" class="progress-fill" style="width:5%"></div>
+        </div>
+      </div>
+
+      <!-- Trend Overview Panel -->
+      <div id="batchTrendCard" class="batch-trend-card">
+        <div class="batch-trend-head">
+          <div>
+            <div class="batch-trend-eyebrow">好素材横向趋势研判 · 分享会直讲大纲</div>
+            <div class="batch-trend-title-row">
+              <h3 id="batchTrendTag" class="batch-trend-main-title">等待素材拆解完成后自动聚合趋势…</h3>
+              <span id="batchTrendEngine" class="tag tag-neutral mono-num hidden"></span>
+            </div>
+          </div>
+        </div>
+
+        <div id="batchLocalKpiRow" class="batch-kpi-row"></div>
+        <div id="batchTrendBody" class="batch-trend-body"></div>
+      </div>
+
+      <!-- Collection Material Matrix -->
+      <div class="batch-items-card">
+        <div class="section-subhead" style="margin-bottom:14px;">
+          <div class="section-subhead-left">
+            <h3 class="section-title">本合集素材清单（点击卡片进入单条讲片模式）</h3>
+            <span id="batchItemsHint" class="section-desc">已拆过的直接秒调，新素材在后台 4 路并发运行</span>
+          </div>
+        </div>
+        <div id="batchViewExtWarn" class="batch-ext-warn-banner hidden">
+          <div>
+            <strong>检测到本页尚未连接「MKT 浏览器伴侣 v1.2.2」</strong>：旧版扩展缺少工作台安全校验或仅支持 8765 端口。请先在 Chrome 打开 <code>chrome://extensions</code> 更新/刷新为 <code>v1.2.2</code>，再按 <code>Cmd+R</code> 刷新本页使顶栏变绿 <code>MKT 伴侣</code>，然后点右侧按钮一键续跑全部未成功条目。
+          </div>
+          <div class="batch-ext-warn-actions">
+            <button id="batchViewOpenExtBtn" type="button" class="mini-btn">下载 / 升级指引</button>
+            <button id="batchViewRetryAfterExtBtn" type="button" class="action-btn action-primary">重试未成功</button>
+          </div>
+        </div>
+        <div id="batchItemsGrid" class="batch-items-grid"></div>
+      </div>
+    </section>
+
+    <!-- Ocean Engine Dual-Column Screening Report -->
+    <section id="reportSection" class="report-section hidden">
+      <!-- Sharing Meeting Collection Presenter Bar (shown when opened from a collection) -->
+      <div id="reportBatchNavBar" class="report-batch-nav hidden">
+        <div class="report-batch-nav-left">
+          <button id="backToBatchBtn" type="button" class="action-btn action-primary">返回合集趋势总览</button>
+          <span id="reportBatchNameText" class="report-batch-name"></span>
+          <span id="reportBatchPosPill" class="tag tag-neutral mono-num"></span>
+        </div>
+        <div class="report-batch-nav-right">
+          <button id="batchPrevItemBtn" type="button" class="action-btn">上一条</button>
+          <button id="batchNextItemBtn" type="button" class="action-btn">下一条</button>
+        </div>
+      </div>
+
+      <!-- Compact Asset Header Bar -->
+      <div class="asset-header-bar">
+        <div class="asset-header-left">
+          <div class="report-title-row">
+            <span id="reportKindPill" class="tag hidden"></span>
+            <h2 id="reportTitle">素材标题</h2>
+            <span id="materialIdPill" class="tag tag-neutral mono-num hidden"></span>
+            <span id="audioModePill" class="tag tag-brand"></span>
+          </div>
+          <div id="reportMetaLine" class="asset-meta-line mono-num"></div>
+          <div id="douyinStatsStrip" class="douyin-stats-strip hidden"></div>
+        </div>
+        <div class="report-actions">
+          <button id="reportStarBtn" type="button" class="action-btn star-action-btn hidden" title="标为团队星标好素材，永久置顶沉淀">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><polygon points="8,1.8 9.9,5.7 14.2,6.3 11.1,9.3 11.8,13.6 8,11.6 4.2,13.6 4.9,9.3 1.8,6.3 6.1,5.7"/></svg>
+            <span id="reportStarText">标为好素材</span>
+          </button>
+          <select id="reportCategorySelect" class="inline-cat-select hidden" aria-label="素材归档分类" title="更改该素材在好素材库中的归档分类">
+            <option value="爆量标杆">爆量标杆</option>
+            <option value="剧情类">剧情类</option>
+            <option value="展示类">展示类</option>
+            <option value="玩法类">玩法类</option>
+            <option value="解说混剪类">解说混剪类</option>
+            <option value="福利类">福利类</option>
+            <option value="IP/星广类">IP/星广类</option>
+            <option value="热点参考">热点参考</option>
+          </select>
+          <button id="switchModeReanalyzeBtn" type="button" class="action-btn hidden" title="复用本地缓存原片，切换拆解模板重新分析">
+            <span id="switchModeBtnText">按买量广告重拆</span>
+          </button>
+          <button id="reanalyzeOllamaBtn" type="button" class="action-btn action-primary hidden">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.6"/><polyline points="13.5 2.5 13.5 5.5 10.5 5.5"/></svg>
+            <span id="reanalyzeBtnText">重新诊断</span>
+          </button>
+
+          <div class="action-dropdown" id="copyMenuWrap">
+            <button id="copyMenuBtn" type="button" class="action-btn" aria-haspopup="menu" aria-expanded="false">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>
+              <span>复制</span>
+              <svg class="caret-icon" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+            </button>
+            <div id="copyMenuDropdown" class="dropdown-menu hidden" role="menu">
+              <button id="copySummaryBtn" type="button" class="dropdown-item" role="menuitem">复制结构与逻辑拆解</button>
+              <button id="copyPromptBtn" type="button" class="dropdown-item" role="menuitem">复制专业拆解 Prompt</button>
+            </div>
+          </div>
+
+          <div class="action-dropdown" id="moreMenuWrap">
+            <button id="moreMenuBtn" type="button" class="action-btn" aria-haspopup="menu" aria-expanded="false">
+              <span>更多</span>
+              <svg class="caret-icon" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+            </button>
+            <div id="moreMenuDropdown" class="dropdown-menu hidden" role="menu">
+              <a id="studioExportMp4Link" href="#" class="dropdown-item hidden" role="menuitem">导出原片 MP4</a>
+              <button id="inlineImportGeminiBtn" type="button" class="dropdown-item hidden" role="menuitem">导入 / 更新 Gemini 报告</button>
+            </div>
+          </div>
+
+          <button id="newSearchBtn" type="button" class="action-btn action-btn-subtle">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>
+            <span>新素材</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Compact Notice Banner -->
+      <div id="noticeBanner" class="notice-banner hidden"></div>
+
+      <!-- Gemini Native MP4 Workflow Hub (only visible in gemini_web mode) -->
+      <div id="geminiWorkbenchCard" class="gemini-hub-card hidden">
+        <div class="gemini-hub-top">
+          <div class="gemini-hub-title">
+            <strong>Gemini 原始 MP4 多模态拆解工作流</strong>
+            <span id="geminiBindBadge" class="tag tag-warn">待导入 Gemini 报告</span>
+          </div>
+          <div class="muted-small">优先上传原始 MP4（完整画面 + 原声音效 + 口播），而非仅依靠分镜拼图</div>
+        </div>
+        <div class="gemini-hub-actions">
+          <a id="exportMp4Btn" href="#" class="action-btn action-dark hidden">导出原片 MP4</a>
+          <button id="revealMp4Btn" type="button" class="action-btn hidden" title="在访达中定位 MP4 以便拖入 Gemini">访达定位 MP4</button>
+          <button id="copyProPromptBtn" type="button" class="action-btn">复制专业拆解 Prompt</button>
+          <a id="openGeminiWebBtn" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer" class="action-btn">打开 Gemini 网页版</a>
+          <a id="openAiStudioBtn" href="https://aistudio.google.com/prompts/new_chat" target="_blank" rel="noopener noreferrer" class="action-btn">打开 Google AI Studio</a>
+          <button id="openImportGeminiBtn" type="button" class="action-btn action-primary">导入 Gemini 报告</button>
+        </div>
+      </div>
+
+      <!-- Dual-Column Screening Workspace -->
+      <div id="workspaceGrid" class="workspace-grid">
+        <!-- LEFT STICKY COLUMN: Locked Video Player + Scrollable Waveform & Transcript -->
+        <aside id="mediaStudioCard" class="panel left-studio-panel hidden">
+          <div class="panel-head">
+            <div class="panel-head-title">
+              <h3>原片审片台</h3>
+              <div id="mediaTechPills" class="tech-pills"></div>
+            </div>
+            <button id="pinFloatingBtn" type="button" class="mini-btn pin-float-btn hidden" title="固定为可拖拽悬浮小窗">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><rect x="8.2" y="7.8" width="4.3" height="3.6" rx="0.5" fill="currentColor"/></svg>
+              <span id="pinFloatingText">悬浮小窗</span>
+            </button>
+          </div>
+
+          <div class="studio-player-section">
+            <div id="videoDockSlot" class="video-dock-slot hidden">
+              <div id="videoDockPlaceholder" class="video-dock-placeholder" role="button" tabindex="0" title="点击将小窗收回原位（不暂停播放）">
+                <svg class="dock-ph-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="6" rx="1"/></svg>
+                <div class="dock-ph-title">视频正在悬浮小窗播放 · 点击收回原位</div>
+                <div class="dock-ph-sub">收回原位不会暂停播放，也不影响右侧阅读位置</div>
+              </div>
+
+              <div id="videoPlayerShell" class="video-player-shell">
+                <!-- Draggable Floating Header (visible in expanded floating mode) -->
+                <div id="floatingVideoHeader" class="floating-video-header" title="按住拖动小窗位置">
+                  <div class="floating-drag-meta">
+                    <span class="drag-grip-dots" aria-hidden="true">
+                      <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="3" cy="3" r="1"/><circle cx="7" cy="3" r="1"/><circle cx="3" cy="7" r="1"/><circle cx="7" cy="7" r="1"/><circle cx="3" cy="11" r="1"/><circle cx="7" cy="11" r="1"/></svg>
+                    </span>
+                    <span id="floatingPlayDot" class="live-dot" aria-hidden="true"></span>
+                    <span id="floatingTimeBadge" class="floating-time-badge mono-num">00:00.0</span>
+                    <span id="floatingSegTitle" class="floating-seg-title">原片回放</span>
+                  </div>
+                  <div class="floating-header-actions">
+                    <button id="floatSizeBtn" type="button" class="float-hdr-btn" title="切换小窗尺寸（标准 400px / 大窗 540px）">大窗</button>
+                    <button id="floatCollapseBtn" type="button" class="float-hdr-btn" title="折叠为迷你播控条（仅留一行不挡表格）">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 10.5h10"/><path d="M5.5 5.5L8 8l2.5-2.5"/></svg>
+                      <span>迷你条</span>
+                    </button>
+                    <button id="floatDockBtn" type="button" class="float-hdr-btn" title="收回原位（不暂停播放、不滚动页面）">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="M9.5 6.5L6 10M6 6.5V10h3.5"/></svg>
+                      <span>收回原位</span>
+                    </button>
+                    <button id="floatCloseBtn" type="button" class="float-icon-btn float-close-btn" title="暂停并关闭小窗" aria-label="暂停并关闭小窗">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Single <video> stage (zero clone / zero audio overlap) -->
+                <div class="video-stage">
+                  <video id="videoPlayer" controls playsinline></video>
+                </div>
+
+                <!-- Interactive Mini Scrubber Progress Bar (works in inline, floating & mini-pill modes) -->
+                <div id="playerMiniSeekWrap" class="player-mini-seek">
+                  <div id="playerSeekTrack" class="player-seek-track" role="slider" tabindex="0" aria-label="视频播放进度条" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <div id="playerSeekFill" class="player-seek-fill"></div>
+                    <div id="playerSeekThumb" class="player-seek-thumb"></div>
+                  </div>
+                </div>
+
+                <!-- Unified Minimal Control Strip (also doubles as draggable Mini-Pill when collapsed) -->
+                <div id="floatingVideoControls" class="player-control-bar">
+                  <span id="pillDragGrip" class="pill-drag-grip" title="按住拖动迷你播控条" aria-hidden="true">
+                    <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="3" cy="3" r="1"/><circle cx="7" cy="3" r="1"/><circle cx="3" cy="7" r="1"/><circle cx="7" cy="7" r="1"/><circle cx="3" cy="11" r="1"/><circle cx="7" cy="11" r="1"/></svg>
+                  </span>
+                  <div class="ctrl-left">
+                    <button id="floatPlayPauseBtn" type="button" class="ctrl-btn ctrl-btn-primary" title="播放 / 暂停（Space）">
+                      <span id="playPauseIcon" class="ctrl-icon" aria-hidden="true"></span>
+                      <span id="playPauseText">播放</span>
+                    </button>
+                    <button id="floatBack3Btn" type="button" class="ctrl-btn mono-num" title="快退 3 秒（←）">-3s</button>
+                    <button id="floatFwd3Btn" type="button" class="ctrl-btn mono-num" title="快进 3 秒（→）">+3s</button>
+                  </div>
+                  <div class="ctrl-live-info" title="当前播放时间与对应分段">
+                    <span id="inlinePlayDot" class="live-dot" aria-hidden="true"></span>
+                    <span id="inlineTimeBadge" class="ctrl-time mono-num">00:00.0</span>
+                    <span id="inlineSegTitle" class="ctrl-seg-title">待播放</span>
+                  </div>
+                  <div class="ctrl-float-only">
+                    <span id="floatDurationText" class="float-duration-text mono-num">00:00.0 / 00:00.0</span>
+                    <button id="floatTopBtn" type="button" class="ctrl-btn" title="定位回原片审片台并收回原位">定位原片</button>
+                  </div>
+                  <div class="ctrl-pill-only">
+                    <button id="pillExpandBtn" type="button" class="ctrl-btn ctrl-btn-expand" title="展开视频画面">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="M5.5 9.5L8 7l2.5 2.5"/></svg>
+                      <span>展开画面</span>
+                    </button>
+                    <button id="pillDockBtn" type="button" class="float-icon-btn" title="收回原位（不暂停播放、不滚动页面）" aria-label="收回原位">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="M9.5 6.5L6 10M6 6.5V10h3.5"/></svg>
+                    </button>
+                    <button id="pillCloseBtn" type="button" class="float-icon-btn float-close-btn" title="暂停并关闭迷你条" aria-label="暂停并关闭迷你条">
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="videoErrorBox" class="video-error-box hidden"></div>
+            <img id="imagePreview" alt="素材画面" class="hidden" />
+          </div>
+
+          <div id="studioScrollArea" class="studio-scroll-area">
+            <div id="audioDynamicsBox" class="studio-sub-section audio-box hidden"></div>
+            <div id="transcriptBox" class="studio-sub-section transcript-box hidden"></div>
+          </div>
+        </aside>
+
+        <!-- RIGHT COLUMN: Arco Underline Tabs + Structured Diagnosis -->
+        <div id="analysisWorkspaceCard" class="panel right-analysis-panel">
+          <div class="arco-tabs-bar" id="reportTabsBar" role="tablist" aria-label="诊断报告视图切换">
+            <div class="arco-tabs-list">
+              <button type="button" class="arco-tab is-active" data-tab="all" role="tab" aria-selected="true">
+                <span>综合全览</span>
+              </button>
+              <button type="button" class="arco-tab hidden" id="tabBtnPlayable" data-tab="playable" role="tab" aria-selected="false">
+                <span>好玩桥段与玩法</span>
+                <span id="tabCountPlayable" class="tab-count mono-num">0</span>
+              </button>
+              <button type="button" class="arco-tab" id="tabBtnLogic" data-tab="logic" role="tab" aria-selected="false">
+                <span id="tabLabelLogic">底层跑量逻辑</span>
+              </button>
+              <button type="button" class="arco-tab" id="tabBtnSegments" data-tab="segments" role="tab" aria-selected="false">
+                <span id="tabLabelSegments">逐段结构拆解</span>
+                <span id="tabCountSegments" class="tab-count mono-num">0</span>
+              </button>
+              <button type="button" class="arco-tab hidden" id="tabBtnComments" data-tab="comments" role="tab" aria-selected="false">
+                <span>高赞热评信号</span>
+                <span id="tabCountComments" class="tab-count mono-num">0</span>
+              </button>
+              <button type="button" class="arco-tab" id="tabBtnFrames" data-tab="frames" role="tab" aria-selected="false">
+                <span id="tabLabelFrames">高价值分镜帧</span>
+                <span id="tabCountFrames" class="tab-count mono-num">0</span>
+              </button>
+            </div>
+            <div class="tabs-bar-right">
+              <button id="followPlaybackBtn" type="button" class="mini-btn follow-toggle-btn" aria-pressed="false" title="开启后播放切段时自动温和跟随当前分段与口播（默认仅同步高亮不抢滚动）">
+                <span class="follow-dot" aria-hidden="true"></span>
+                <span>跟随播放</span>
+              </button>
+              <span class="tabs-hint">点击时间码或画面回放 · Space 暂停 · ←/→ ±3s</span>
+            </div>
+          </div>
+
+          <div class="analysis-panels-wrap">
+            <!-- Douyin Viral Overview: Core Catharsis + Golden First 10s + High Freedom Mechanics -->
+            <section id="douyinSynopsisCard" class="douyin-overview-card hidden">
+              <div class="douyin-overview-grid">
+                <div class="douyin-overview-block">
+                  <div class="logic-k">
+                    <span class="logic-k-bar"></span>
+                    <span>核心爽感与吸引点主线（到底凭什么吸引人看？）</span>
+                  </div>
+                  <div id="douyinSynopsisText" class="logic-v"></div>
+                  <div id="douyinHashtagsRow" class="douyin-hashtags hidden"></div>
+                </div>
+                <div class="douyin-overview-block douyin-hook10-highlight">
+                  <div class="logic-k">
+                    <span class="logic-k-bar"></span>
+                    <span>前 10 秒吸睛留人拆解（0–10s 怎么让人停手？）</span>
+                  </div>
+                  <div id="douyinHook10sTop" class="logic-v"></div>
+                </div>
+                <div id="douyinHighFreedomBox" class="douyin-overview-block douyin-freedom-span hidden">
+                  <div class="logic-k">
+                    <span class="logic-k-bar"></span>
+                    <span id="douyinHighFreedomTitle">核心爆点机制深挖</span>
+                  </div>
+                  <div id="douyinHighFreedomText" class="logic-v"></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Douyin Playable & Visual Highlights (Parkour / Scene Switching / Prop Dodging / Fun Beats) -->
+            <section id="panelPlayableHighlights" class="analysis-section hidden">
+              <div class="section-subhead">
+                <div class="section-subhead-left">
+                  <h3 class="section-title">好玩桥段与视觉玩法亮点（买量灵感挖宝区）</h3>
+                  <span class="section-desc">提炼片中有意思的动作反击、跑酷追逐、跨场景切换与道具躲避设计，点击卡片回放对应片段</span>
+                </div>
+              </div>
+              <div id="playableHighlightsGrid" class="playable-highlights-grid"></div>
+            </section>
+
+            <!-- Section 1: Flow Chain + Clean Storyboard Cards -->
+            <section id="panelSegments" class="analysis-section">
+              <div class="section-subhead">
+                <div class="section-subhead-left">
+                  <h3 id="panelSegmentsTitle" class="section-title">逐段结构拆解</h3>
+                  <span id="panelSegmentsDesc" class="section-desc">优先突出每段转化重点，点击时间码或画面直接跳转回放</span>
+                </div>
+                <div class="section-subhead-right">
+                  <button id="toggleSegDetailBtn" type="button" class="mini-btn" aria-pressed="false" title="切换精简讲片视图或展开完整画面/声画细节">展开完整细节</button>
+                </div>
+              </div>
+
+              <div id="flowChainBar" class="flow-chain-bar"></div>
+
+              <div id="segmentsBody" class="seg-cards-list is-compact"></div>
+            </section>
+
+            <!-- Section 1.5: Douyin Hot Comments & Fun Memes (shown only in Douyin mode) -->
+            <section id="panelComments" class="analysis-section hidden">
+              <div class="section-subhead">
+                <div class="section-subhead-left">
+                  <h3 class="section-title">高赞热评与好玩梗点</h3>
+                  <span class="section-desc">抓取真实高赞评论，提炼观众嗨点、爆梗反差与评论区互动方向</span>
+                </div>
+                <div class="section-subhead-right">
+                  <span id="hotCommentsTotalBadge" class="tag tag-neutral mono-num hidden"></span>
+                </div>
+              </div>
+
+              <div id="commentVibeBar" class="comment-vibe-bar hidden"></div>
+              <div id="commentFunPointsList" class="insight-cards"></div>
+
+              <div id="hotCommentsSampleWrap" class="hot-comments-wrap hidden">
+                <div class="hot-comments-head">
+                  <span class="hot-comments-subtitle">抓取的真实高赞热评样本</span>
+                </div>
+                <div id="hotCommentsGrid" class="hot-comments-grid"></div>
+              </div>
+            </section>
+
+            <!-- Section 2: High-Value Keyframe Filmstrip -->
+            <section id="panelFrames" class="analysis-section">
+              <div class="section-subhead">
+                <div class="section-subhead-left">
+                  <h3 id="panelFramesTitle" class="section-title">高价值分镜帧</h3>
+                  <span id="filmstripHint" class="section-desc">已自动去重并过滤冗余抽帧，点击跳秒</span>
+                </div>
+                <div class="section-subhead-right">
+                  <a id="downloadStoryboardLink" href="#" download="storyboard.jpg" class="mini-btn hidden">下载分镜拼图</a>
+                  <button id="toggleAllFramesBtn" type="button" class="mini-btn hidden">展开全部原始帧</button>
+                </div>
+              </div>
+              <div id="filmstripGrid" class="filmstrip-grid"></div>
+            </section>
+
+            <!-- Section 3: Core Buying Logic / Douyin User Psychology & Viral Growth Logic -->
+            <section id="panelLogic" class="analysis-section">
+              <div class="section-subhead">
+                <div class="section-subhead-left">
+                  <h3 id="panelLogicTitle" class="section-title">底层跑量逻辑</h3>
+                  <span id="panelLogicDesc" class="section-desc">前 3 秒完播机制、全片叙事弧线与可复用优化建议</span>
+                </div>
+              </div>
+
+              <div class="core-logic-grid">
+                <div class="logic-item logic-hook">
+                  <div class="logic-k">
+                    <span class="logic-k-bar"></span>
+                    <span id="logicHookTitle">前 3 秒完播钩子</span>
+                  </div>
+                  <div id="logicHook3s" class="logic-v"></div>
+                </div>
+                <div class="logic-item logic-arc">
+                  <div class="logic-k">
+                    <span class="logic-k-bar logic-k-bar-neutral"></span>
+                    <span id="logicArcTitle">全片起承转合</span>
+                  </div>
+                  <div id="logicOverallFlow" class="logic-v"></div>
+                </div>
+                <div class="logic-item logic-span-2 logic-insights-wrap">
+                  <div class="logic-k">
+                    <span class="logic-k-bar"></span>
+                    <span id="logicInsightsTitle">核心买量洞察与优化建议</span>
+                  </div>
+                  <div id="logicWhyList" class="insight-cards"></div>
+                </div>
+              </div>
+
+              <details id="geminiNotesBox" class="gemini-notes-box hidden">
+                <summary>查看导入的 Gemini 原始拆解全文</summary>
+                <pre id="geminiRawPre" class="gemini-raw-pre"></pre>
+              </details>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Import Gemini Report Modal -->
+  <div id="importGeminiModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>导入 Gemini 分析报告（自动关联当前素材）</h3>
+        <button id="closeImportModalBtn" type="button" class="icon-close" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="import-bind-banner">
+          <div><strong>绑定素材：</strong><span id="importTargetTitle">-</span></div>
+          <div class="muted-small" style="margin-top:3px;">素材 ID：<code id="importTargetMatId" class="mono-num">-</code> · 记录 ID：<code id="importTargetRecId" class="mono-num">-</code></div>
+        </div>
+
+        <div class="form-row">
+          <label>分析来源平台</label>
+          <div class="source-radio-row">
+            <label class="source-radio-pill">
+              <input type="radio" name="geminiSourcePlatform" value="gemini_web" checked />
+              <span>Gemini 网页版 (gemini.google.com)</span>
+            </label>
+            <label class="source-radio-pill">
+              <input type="radio" name="geminiSourcePlatform" value="google_ai_studio" />
+              <span>Google AI Studio (aistudio.google.com)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="geminiImportTextarea">粘贴 Gemini 返回的完整分析内容（支持含 <code>```json</code> 代码块或纯 Markdown 文本）</label>
+          <textarea
+            id="geminiImportTextarea"
+            class="import-textarea"
+            rows="12"
+            placeholder="把 Gemini 网页版或 Google AI Studio 回复的内容整段复制粘贴到这里…&#10;&#10;系统会自动解析时间轴、匹配左侧原片缩略图（支持点击跳秒），并永久关联保存到当前素材 ID。"
+          ></textarea>
+        </div>
+        <div id="importGeminiError" class="test-result-box test-err hidden"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="cancelImportModalBtn" type="button" class="action-btn">取消</button>
+        <button id="confirmImportGeminiBtn" type="button" class="action-btn action-primary">解析并绑定到当前素材</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chrome Companion Extension Modal -->
+  <div id="extModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>MKT 素材自动拉片配置</h3>
+        <button id="closeExtModalBtn" type="button" class="icon-close" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="guide-box">
+          <div style="margin-bottom:6px;"><strong>推荐方案（各自用自己 Chrome 现成 MKT 登录态，互不踢号）：</strong></div>
+          <div class="btn-row" style="margin-bottom:8px;">
+            <a id="downloadExtZipBtn" href="/static/mkt_companion_ext.zip" download="创意买量工作台_MKT伴侣插件.zip" class="action-btn action-primary">一键下载 MKT 伴侣插件 (.zip)</a>
+            <button id="openExtFolderBtn" type="button" class="action-btn">打开主机目录</button>
+            <button id="copyExtPathBtn" type="button" class="action-btn">复制路径</button>
+          </div>
+          <div><strong>第 1 步：</strong>点上方按钮下载最新 <code>v1.2.2</code> 插件压缩包并解压（若此前直接从项目 <code>chrome_extension</code> 目录加载，只需在扩展页点刷新即可；若是从下载文件夹解压的旧版，请重新下载并覆盖加载）。</div>
+          <div><strong>第 2 步：</strong>Chrome 地址栏输入 <code>chrome://extensions</code>，确认版本号已变成 <code>1.2.2</code>（内置工作台来源校验，同时支持 8765 正式版与 8766 测试版）。</div>
+          <div id="extPathBox" class="path-box mono-num">加载中…</div>
+          <div><strong>第 3 步：</strong>回到本页按 <code>Cmd+R</code> / <code>F5</code> 刷新页面，顶栏变绿显示 <code>MKT 伴侣</code> 后即可直接拉片或点「重试未成功」。</div>
+        </div>
+        <div id="hostMktLoginBox" class="info-banner" style="margin-top:10px;margin-bottom:0;">
+          <div><strong>备选（仅限主机本机）：</strong>如需在主机公共登录一次 MKT，可点下方按钮（注意：公司 OA 可能会与个人电脑互踢登录态，日常推荐直接用上方伴侣插件）。</div>
+          <div class="btn-row" style="margin-top:8px;margin-bottom:2px;">
+            <button id="hostMktLoginBtn" type="button" class="action-btn">主机弹窗登录 MKT 后台</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="doneExtModalBtn" type="button" class="action-btn action-primary">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>工作台分析引擎设置</h3>
+        <button id="closeSettingsBtn" type="button" class="icon-close" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>当前分析模式</label>
+          <div class="source-radio-row">
+            <label class="source-radio-pill">
+              <input id="modeGeminiApiRadio" type="radio" name="analysisModeRadio" value="gemini_api" checked />
+              <span>Gemini 原生视频 API（推荐 · 优先使用赠金额度，不消耗 GPT）</span>
+            </label>
+            <label class="source-radio-pill">
+              <input id="modeSmartDualRadio" type="radio" name="analysisModeRadio" value="smart_dual" />
+              <span>智能托管（默认优先走 Gemini API · 不消耗 GPT 密钥，无 Gemini 时才兜底）</span>
+            </label>
+            <label class="source-radio-pill">
+              <input id="modeCodexApiRadio" type="radio" name="analysisModeRadio" value="codex_api" />
+              <span>仅用 CC Switch / Codex 旗舰视觉（手动备用）</span>
+            </label>
+            <label class="source-radio-pill">
+              <input id="modeRemoteOllamaRadio" type="radio" name="analysisModeRadio" value="remote_ollama" />
+              <span>远程 Ollama（本地备用）</span>
+            </label>
+            <label class="source-radio-pill">
+              <input id="modeGeminiWebRadio" type="radio" name="analysisModeRadio" value="gemini_web" />
+              <span>Gemini 网页手动导入</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Gemini Native Video API Panel -->
+        <div id="geminiApiSettingsPanel" class="vram-box" style="margin-bottom:14px;">
+          <div class="vram-title-row">
+            <span class="vram-title">Gemini 原生 MP4 视频 API 配置（Google AI Studio）</span>
+            <button id="testGeminiBtn" type="button" class="action-btn action-primary">测试连接</button>
+          </div>
+
+          <div id="geminiAutoStatusBanner" class="info-banner" style="margin-bottom:10px;">
+            正在读取本机 Google AI Studio 密钥状态…
+          </div>
+
+          <div class="form-row two-inputs">
+            <div>
+              <label for="geminiModelInput">Gemini 视频模型（免费层推荐 <code>gemini-3-flash-preview</code>）</label>
+              <input id="geminiModelInput" type="text" value="gemini-3-flash-preview" placeholder="gemini-3-flash-preview" />
+            </div>
+            <div>
+              <label for="geminiApiKeyInput">Gemini API 密钥（留空保持已存密钥）</label>
+              <input id="geminiApiKeyInput" type="password" placeholder="已保存密钥（留空不修改）" autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="form-row" style="margin-bottom:4px;">
+            <label for="geminiProxyInput">代理地址（可选，留空将自动识别 macOS 系统代理）</label>
+            <input id="geminiProxyInput" type="text" placeholder="留空自动识别系统代理（如 http://127.0.0.1:7890）" />
+          </div>
+
+          <div id="geminiTestResult" class="test-result-box hidden" style="margin-bottom:0;margin-top:8px;"></div>
+        </div>
+
+        <!-- CC Switch / Codex Panel -->
+        <div id="codexSettingsPanel" class="vram-box" style="margin-bottom:14px;">
+          <div class="vram-title-row">
+            <span class="vram-title">CC Switch / Codex 旗舰视觉 API 配置</span>
+            <button id="testCodexBtn" type="button" class="action-btn action-primary">测试连接</button>
+          </div>
+
+          <div id="codexAutoStatusBanner" class="info-banner" style="margin-bottom:10px;">
+            正在读取本机 CC Switch / Codex 配置…
+          </div>
+
+          <div class="form-row checkbox-row" style="margin-bottom:10px;">
+            <label class="inline-check">
+              <input id="codexUseLocalInput" type="checkbox" checked />
+              <span>自动同步本机 CC Switch / Codex 配置（读取 <code>~/.codex/config.toml</code>，随切换自动生效）</span>
+            </label>
+          </div>
+
+          <div id="codexManualFields" class="hidden">
+            <div class="form-row two-inputs">
+              <div>
+                <label for="codexBaseUrlInput">自定义 Base URL</label>
+                <input id="codexBaseUrlInput" type="text" placeholder="例如 https://api.example.com/v1" />
+              </div>
+              <div>
+                <label for="codexModelInput">模型名称</label>
+                <input id="codexModelInput" type="text" placeholder="例如 gpt-6.2-astra" />
+              </div>
+            </div>
+            <div class="form-row two-inputs">
+              <div>
+                <label for="codexApiKeyInput">API Key（留空保持已有密钥）</label>
+                <input id="codexApiKeyInput" type="password" placeholder="留空不修改已有 Key" autocomplete="off" />
+              </div>
+              <div>
+                <label for="codexWireApiInput">协议类型</label>
+                <input id="codexWireApiInput" type="text" value="responses" placeholder="responses 或 chat" />
+              </div>
+            </div>
+          </div>
+
+          <div id="codexTestResult" class="test-result-box hidden" style="margin-bottom:0;margin-top:8px;"></div>
+        </div>
+
+        <!-- Backup Remote Ollama Config -->
+        <details id="ollamaSettingsDetails" class="ollama-details">
+          <summary>备用：远程 Ollama 服务器设置（公司 Windows RTX 3070）</summary>
+          <div style="margin-top:12px;">
+            <div class="form-row checkbox-row">
+              <label class="inline-check">
+                <input id="ollamaEnabledInput" type="checkbox" />
+                <span>启用远程 Ollama 自动视觉分析（仅在上方选择「远程 Ollama」模式时生效）</span>
+              </label>
+            </div>
+
+            <div class="form-row two-inputs">
+              <div>
+                <label for="ollamaHostInput">远程服务器 IP（Windows 局域网 IP）</label>
+                <input id="ollamaHostInput" type="text" placeholder="例如 192.168.1.100" />
+              </div>
+              <div>
+                <label for="ollamaPortInput">端口（默认 11434）</label>
+                <input id="ollamaPortInput" type="number" min="1" max="65535" value="11434" />
+              </div>
+            </div>
+
+            <div class="form-row">
+              <label for="ollamaModelInput">视觉模型名称</label>
+              <div class="secret-row">
+                <input id="ollamaModelInput" type="text" placeholder="qwen3-vl:8b" />
+                <button id="testOllamaBtn" type="button" class="action-btn action-primary">测试连接</button>
+              </div>
+            </div>
+
+            <div id="ollamaTestResult" class="test-result-box hidden"></div>
+
+            <div class="vram-box">
+              <div class="vram-title" style="margin-bottom:10px;">显存保护参数（单任务队列 + 分批看图，防 OOM）</div>
+              <div class="four-inputs">
+                <div>
+                  <label for="batchSizeInput">每批帧数 (推荐 2)</label>
+                  <input id="batchSizeInput" type="number" min="1" max="4" value="2" />
+                </div>
+                <div>
+                  <label for="imgMaxSideInput">图最长边 (px)</label>
+                  <input id="imgMaxSideInput" type="number" min="384" max="1024" step="64" value="768" />
+                </div>
+                <div>
+                  <label for="numCtxInput">上下文 num_ctx</label>
+                  <input id="numCtxInput" type="number" min="2048" max="8192" step="512" value="4096" />
+                </div>
+                <div>
+                  <label for="maxRetriesInput">失败重试次数</label>
+                  <input id="maxRetriesInput" type="number" min="0" max="4" value="2" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <button id="cancelSettingsBtn" type="button" class="action-btn">取消</button>
+        <button id="saveSettingsBtn" type="button" class="action-btn action-primary">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batch Create / Append Modal -->
+  <div id="batchCreateModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide modal-batch-create">
+      <div class="modal-head">
+        <h3 id="batchModalTitle">新建批量诊断合集（后台 4 路并发 + 历史秒调）</h3>
+        <button id="closeBatchModalBtn" type="button" class="icon-close" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="info-banner" style="margin-bottom:12px;">
+          一次粘贴多个设计 ID、视频 ID、MKT 链接或抖音链接（可直接从飞书表格整列复制粘贴）：<strong>历史库已跑过的 0.1 秒直接调取不重跑</strong>；新素材自动在后台 4 路并发诊断，全部完成后自动弹窗提醒并汇总当前好素材趋势。
+        </div>
+
+        <div id="batchMetaFields" class="batch-name-builder" style="margin-bottom:12px;">
+          <div class="batch-name-builder-head">
+            <span class="batch-name-builder-title">
+              合集标准命名<span class="req-mark">*</span>
+              <span class="batch-name-builder-hint">填齐 3 项自动生成，方便团队归档</span>
+            </span>
+            <span id="batchNamePreview" class="batch-name-preview is-incomplete">待补全：月份渠道用途、负责人姓名</span>
+          </div>
+          <div class="batch-name-parts">
+            <div class="batch-name-part">
+              <label for="batchProdInput">1. 产品</label>
+              <input id="batchProdInput" type="text" maxlength="20" list="batchProdPresets" placeholder="如：仙侠示例" autocomplete="off" />
+            </div>
+            <span class="batch-name-sep" aria-hidden="true">-</span>
+            <div class="batch-name-part">
+              <label for="batchScopeInput">2. 月份 + 渠道 + 用途</label>
+              <input id="batchScopeInput" type="text" maxlength="40" list="batchScopePresets" placeholder="如：11月抖小月度素材复盘" autocomplete="off" />
+            </div>
+            <span class="batch-name-sep" aria-hidden="true">-</span>
+            <div class="batch-name-part">
+              <label for="batchOwnerInput">3. 负责人姓名</label>
+              <input id="batchOwnerInput" type="text" maxlength="16" placeholder="如：负责人A" autocomplete="off" />
+            </div>
+          </div>
+          <input id="batchNameInput" type="hidden" />
+          <datalist id="batchProdPresets">
+            <option value="仙侠示例"></option>
+            <option value="仙侠示例抖小"></option>
+            <option value="仙侠示例APP"></option>
+          </datalist>
+          <datalist id="batchScopePresets"></datalist>
+        </div>
+
+        <div id="batchNoteRow" class="three-inputs" style="margin-bottom:12px;">
+          <div class="form-row" style="margin-bottom:0;">
+            <label for="batchModeSelect">拆解模式</label>
+            <select id="batchModeSelect">
+              <option value="auto">智能判别（买量 / 热点自动分流）</option>
+              <option value="buying_ad">全部按「游戏买量广告」精拆</option>
+              <option value="douyin_viral">全部按「泛娱乐热点」拆解</option>
+            </select>
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <label for="batchCategoryInput">合集归档分类</label>
+            <select id="batchCategoryInput">
+              <option value="周会复盘">周会复盘</option>
+              <option value="月度复盘">月度复盘</option>
+              <option value="爆量好素材">爆量好素材</option>
+              <option value="竞品拆解">竞品拆解</option>
+              <option value="热点参考">热点参考</option>
+              <option value="专题归档">专题归档</option>
+            </select>
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <label for="batchNoteInput">分享会备注（可选）</label>
+            <input id="batchNoteInput" type="text" maxlength="200" placeholder="例如：本周消耗 Top10 好素材" />
+          </div>
+        </div>
+
+        <div class="form-row" style="margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:8px;flex-wrap:wrap;">
+            <label for="batchRawTextarea" style="margin-bottom:0;">批量粘贴素材 ID 或链接（自动根据设计 ID / 视频 ID 匹配历史，无需手动勾选）</label>
+            <span id="batchParsedCount" class="tag tag-brand mono-num">已识别 0 条</span>
+          </div>
+          <textarea
+            id="batchRawTextarea"
+            class="import-textarea"
+            style="min-height:132px;"
+            placeholder="直接从飞书表格整列粘贴设计 ID、视频 ID 或链接，例如：&#10;200001&#10;200002&#10;200003&#10;200004&#10;200005"
+          ></textarea>
+        </div>
+
+        <div id="batchPrecheckWrap" class="batch-precheck-wrap hidden">
+          <div id="batchPrecheckSummary" class="batch-precheck-summary"></div>
+          <div id="batchPrecheckChips" class="batch-precheck-chips"></div>
+        </div>
+        <div id="batchModalExtWarn" class="batch-ext-warn-banner hidden" style="margin-top:10px;margin-bottom:0;">
+          <div>
+            <strong>提示：当前页面未检测到「MKT 伴侣 v1.2.2」</strong>，未命中历史的新 MKT ID 将无法拉片。请先升到 <code>v1.2.2</code> 并刷新本页使顶栏变绿 <code>MKT 伴侣</code>。
+          </div>
+          <div class="batch-ext-warn-actions">
+            <button id="batchModalOpenExtBtn" type="button" class="mini-btn">查看升级/下载</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="cancelBatchModalBtn" type="button" class="action-btn">取消</button>
+        <button id="submitBatchModalBtn" type="button" class="action-btn action-primary">开始后台批量诊断</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batches Drawer -->
+  <div id="batchesDrawer" class="drawer-backdrop hidden">
+    <div class="drawer-panel">
+      <div class="modal-head">
+        <h3>复盘合集 / 分享会分组</h3>
+        <button id="closeBatchesDrawerBtn" type="button" class="icon-close" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="drawer-search" style="display:flex;gap:8px;align-items:center;">
+        <button id="drawerNewBatchBtn" type="button" class="action-btn action-primary" style="width:100%;justify-content:center;">+ 新建批量诊断合集</button>
+      </div>
+      <div id="batchesDrawerList" class="history-list"></div>
+    </div>
+  </div>
+
+  <!-- Background Batch Completion Notification Card -->
+  <div id="batchDoneBanner" class="batch-done-banner hidden" role="status" aria-live="polite">
+    <div class="batch-done-left">
+      <span class="status-dot dot-ok" aria-hidden="true"></span>
+      <div>
+        <div id="batchDoneTitle" class="batch-done-title">批量诊断已完成</div>
+        <div id="batchDoneSub" class="batch-done-sub">点击直接打开合集趋势总览与逐条讲片</div>
+      </div>
+    </div>
+    <div class="batch-done-actions">
+      <button id="batchDoneOpenBtn" type="button" class="action-btn action-primary">查看合集</button>
+      <button id="batchDoneCloseBtn" type="button" class="icon-close" aria-label="关闭提醒">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- History Drawer -->
+  <div id="historyDrawer" class="drawer-backdrop hidden">
+    <div class="drawer-panel">
+      <div class="modal-head">
+        <h3>历史诊断记录</h3>
+        <button id="closeHistoryBtn" type="button" class="icon-close" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="drawer-search">
+        <input id="historySearchInput" type="text" placeholder="搜索视频 ID、设计 ID、素材标题或结构关键词…" />
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </div>
+  </div>
+
+  <!-- Draggable Quick-Inspect Floating Window (watch video + plot summary without leaving dashboard!) -->
+  <div id="quickInspectWin" class="quick-inspect-win hidden" role="dialog" aria-label="素材速览小窗">
+    <div id="quickInspectDragBar" class="qi-head" title="按住此处可拖动小窗到屏幕任意位置">
+      <div class="qi-head-left">
+        <span class="qi-grip" aria-hidden="true">
+          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="3" cy="3" r="1"/><circle cx="7" cy="3" r="1"/><circle cx="3" cy="7" r="1"/><circle cx="7" cy="7" r="1"/><circle cx="3" cy="11" r="1"/><circle cx="7" cy="11" r="1"/></svg>
+        </span>
+        <span id="qiBadgePill" class="qi-id-pill mono-num">#01 · 200001</span>
+        <span id="qiTitleText" class="qi-title">加载中…</span>
+      </div>
+      <div class="qi-head-actions">
+        <button id="qiOpenFullBtn" type="button" class="qi-hdr-btn" title="进入完整双栏深度拆解页">完整拆解</button>
+        <button id="qiCloseBtn" type="button" class="qi-close-btn" aria-label="关闭速览小窗" title="关闭（Esc）">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="qi-media-box">
+      <video id="qiVideo" controls playsinline preload="metadata"></video>
+      <img id="qiImage" class="hidden" alt="素材画面" />
+      <div id="qiMediaEmpty" class="qi-media-empty hidden">暂无视频/关键帧预览</div>
+    </div>
+    <div id="qiBody" class="qi-body">
+      <div class="qi-meta-row mono-num" id="qiMetaRow"></div>
+      <div class="qi-summary-box">
+        <div class="qi-summary-k">这条素材讲什么</div>
+        <div id="qiPlotText" class="qi-summary-v">加载中…</div>
+      </div>
+      <div id="qiVoBox" class="qi-vo-box hidden">
+        <span class="qi-vo-k">开场口播</span>
+        <span id="qiVoText" class="qi-vo-v"></span>
+      </div>
+      <div id="qiSegsWrap" class="qi-segs-wrap">
+        <div class="qi-segs-title">剧情分镜节点（点击直接跳秒回放）</div>
+        <div id="qiSegsList" class="qi-segs-list"></div>
+      </div>
+    </div>
+    <div class="qi-foot">
+      <div class="qi-foot-nav">
+        <button id="qiPrevBtn" type="button" class="mini-btn">上一条</button>
+        <button id="qiNextBtn" type="button" class="mini-btn">下一条</button>
+      </div>
+      <button id="qiCopyRowBtn" type="button" class="mini-btn">复制周报行</button>
+    </div>
+  </div>
+
+  <!-- Floating Hover Preview for Material ID Chips -->
+  <div id="batchMatHoverPop" class="mat-hover-pop hidden" role="tooltip"></div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/static/app.js?v=20261208b"></script>
+</body>
+</html>
