@@ -10,20 +10,21 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from .browser_fetcher import fetch_douyin_video, fetch_mkt_video, search_and_fetch_mkt_video
+from .browser_fetcher import fetch_douyin_video, fetch_mkt_video, fetch_zeus_video, search_and_fetch_mkt_video
 from .knowledge_base import parse_mkt_filename
 
 MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024  # 200 MB safety cap
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 MKT_ALLOWED_HOST = (os.environ.get("MKT_ALLOWED_HOST") or "mkt.example.com").strip().lower().rstrip(".")
+ZEUS_ALLOWED_HOST = (os.environ.get("ZEUS_ALLOWED_HOST") or "zeus.example.com").strip().lower().rstrip(".")
+ZEUS_CDN_HOST = (os.environ.get("ZEUS_CDN_HOST") or "cdn.example.com").strip().lower().rstrip(".")
 
 
 def is_mkt_host(host: str) -> bool:
-    """Strictly match configured MKT_ALLOWED_HOST (default: mkt.example.com) or its subdomains, rejecting spoofed domains."""
+    """Strictly match mkt.example.com or any subdomain (*.mkt.example.com), rejecting spoofed domains like mkt.example.com.evil.io."""
     h = (host or "").strip().lower().rstrip(".")
-    base = MKT_ALLOWED_HOST or "mkt.example.com"
-    return h == base or h.endswith(f".{base}")
+    return h == "mkt.example.com" or h.endswith(".mkt.example.com")
 
 
 def is_mkt_url(url: str) -> bool:
@@ -34,6 +35,69 @@ def is_mkt_url(url: str) -> bool:
         return (parsed.scheme or "").lower() in ("http", "https") and is_mkt_host(parsed.hostname or "")
     except Exception:
         return False
+
+
+def is_zeus_host(host: str) -> bool:
+    """Strictly match Zeus asset platform host (zeus.example.com)."""
+    h = (host or "").strip().lower().rstrip(".")
+    return h == "zeus.example.com"
+
+
+def is_zeus_url(url: str) -> bool:
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+        return (parsed.scheme or "").lower() in ("http", "https") and is_zeus_host(parsed.hostname or "")
+    except Exception:
+        return False
+
+
+def is_zeus_cdn_url(url: str) -> bool:
+    """Strictly match Zeus official media CDN HTTPS URLs (https://cdn.example.com/...)."""
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url.strip())
+        return (parsed.scheme or "").lower() == "https" and (parsed.hostname or "").strip().lower().rstrip(".") == "cdn.example.com"
+    except Exception:
+        return False
+
+
+def extract_zeus_id(raw_query: str) -> Optional[str]:
+    q = (raw_query or "").strip()
+    m_pref = re.match(r"^(?:zeus|宙斯)\s*[:：]\s*(\d{4,12})\s*$", q, re.I)
+    if m_pref:
+        return m_pref.group(1)
+    u = extract_first_url(q)
+    if u and is_zeus_url(u):
+        for pat in (
+            r"[?&](?:id|designId|idStr)=(\d{4,12})",
+            r"[?&](?:materialId|materialIdStr)=(\d{4,12})",
+            r"/(\d{4,12})(?:[/?#]|$)",
+        ):
+            m = re.search(pat, u, re.I)
+            if m:
+                return m.group(1)
+    if re.fullmatch(r"\d{4,12}", q):
+        return q
+    return None
+
+
+def normalize_asset_source(raw_source: str = "auto", query: str = "", source_url: str = "") -> str:
+    """Resolve explicit/auto asset_source, forcing 'zeus' when input carries a Zeus URL or 'zeus:<id>' / '宙斯：<id>' prefix."""
+    q = (query or "").strip()
+    if re.match(r"^(?:zeus|宙斯)\s*[:：]\s*\d{4,12}\s*$", q, re.I):
+        return "zeus"
+    u_q = extract_first_url(q)
+    if (u_q and is_zeus_url(u_q)) or (source_url and is_zeus_url(source_url)):
+        return "zeus"
+    if (u_q and is_mkt_url(u_q)) or (source_url and is_mkt_url(source_url)):
+        return "mkt"
+    s = (raw_source or "auto").strip().lower()
+    if s in ("宙斯", "zeus后台", "宙斯后台"):
+        return "zeus"
+    return s if s in ("auto", "zeus", "mkt") else "auto"
 
 
 def is_douyin_host(host: str) -> bool:
@@ -121,7 +185,12 @@ def extract_first_url(text: str) -> Optional[str]:
     return m.group(0).rstrip(".,;!?)'\"")
 
 
-def detect_input_kind(query: str, has_file: bool, filename: Optional[str] = None) -> Dict[str, Any]:
+def detect_input_kind(
+    query: str,
+    has_file: bool,
+    filename: Optional[str] = None,
+    asset_source: str = "auto",
+) -> Dict[str, Any]:
     if has_file:
         ext = Path(filename or "").suffix.lower()
         return {
@@ -130,9 +199,15 @@ def detect_input_kind(query: str, has_file: bool, filename: Optional[str] = None
             "label": "本地图片素材" if ext in IMAGE_EXTS else "本地视频文件",
         }
 
-    url = extract_first_url(query)
+    q_clean = (query or "").strip()
+    if re.match(r"^(?:zeus|宙斯)\s*[:：]\s*\d{4,12}\s*$", q_clean, re.I):
+        return {"kind": "zeus_search", "url": None, "label": "宙斯后台设计 ID"}
+
+    url = extract_first_url(q_clean)
     if url:
         host = (urlparse(url).hostname or "").lower()
+        if is_zeus_host(host):
+            return {"kind": "zeus_url", "url": url, "label": "宙斯后台素材链接"}
         if is_mkt_host(host):
             return {"kind": "mkt_url", "url": url, "label": "公司内部 MKT 链接"}
         if is_douyin_host(host):
@@ -143,6 +218,10 @@ def detect_input_kind(query: str, has_file: bool, filename: Optional[str] = None
         if path_ext in IMAGE_EXTS:
             return {"kind": "direct_image_url", "url": url, "label": "在线图片直链"}
         return {"kind": "web_url", "url": url, "label": "网页链接"}
+
+    norm_source = normalize_asset_source(asset_source, query=q_clean)
+    if norm_source == "zeus" and re.fullmatch(r"\d{4,12}", q_clean):
+        return {"kind": "zeus_search", "url": None, "label": "宙斯后台设计 ID"}
 
     return {"kind": "text_or_id", "url": None, "label": "素材ID / 文件名 / 口述描述"}
 
@@ -199,7 +278,7 @@ def _stream_download(
                         "status_code": resp.status_code,
                         "final_url": final_url,
                         "content_type": ctype,
-                        "reason": "目标链接跳转到登录页，需要先登录企业内部 MKT 后台才能拉取视频流",
+                        "reason": "目标链接跳转到登录页，需要先登录公司 MKT 后台才能拉取视频流",
                     }
 
                 clen_raw = resp.headers.get("content-length")
@@ -326,6 +405,43 @@ def ingest_mkt_search_query(
         "ingest_status": "mkt_auth_needed" if dl.get("auth_required") else "metadata_only",
         "ingest_notice": dl.get("reason") or "",
         "suggested_login_site": "mkt" if dl.get("auth_required") else "extension",
+    }
+
+
+def ingest_zeus_query(
+    raw_query: str,
+    analysis_id: str,
+    uploads_dir: Path,
+) -> Dict[str, Any]:
+    """Search Zeus (zeus.example.com) by design_id / material_id and download watermark-free MP4 from cdn.example.com."""
+    dest = uploads_dir / f"{analysis_id}.mp4"
+    dl = fetch_zeus_video(raw_query, dest)
+    if dl.get("ok"):
+        zmeta = dl.get("zeus_meta") if isinstance(dl.get("zeus_meta"), dict) else {}
+        return {
+            "source_kind": "zeus_url",
+            "source_platform": "zeus",
+            "source_url": zmeta.get("source_url") or dl.get("matched_url"),
+            "original_filename": zmeta.get("title") or f"zeus_{zmeta.get('design_id') or analysis_id}.mp4",
+            "zeus_meta": zmeta,
+            "mkt_meta": {},
+            "video_downloaded": True,
+            "local_media_path": str(dest),
+            "ingest_status": "video_ready",
+            "ingest_notice": "",
+            "suggested_login_site": None,
+        }
+    return {
+        "source_kind": "zeus_search",
+        "source_platform": "zeus",
+        "source_url": None,
+        "zeus_meta": {},
+        "mkt_meta": {},
+        "video_downloaded": False,
+        "local_media_path": None,
+        "ingest_status": "zeus_auth_needed" if dl.get("auth_required") else "metadata_only",
+        "ingest_notice": dl.get("reason") or "",
+        "suggested_login_site": "zeus" if dl.get("auth_required") else "extension",
     }
 
 

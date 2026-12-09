@@ -6,10 +6,9 @@ import os
 import re
 import threading
 import time
-import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from .codex_vision_client import (
     _extract_responses_text,
@@ -20,13 +19,16 @@ from .gemini_api_reserved import (
     DEFAULT_GEMINI_MODEL,
     GEMINI_API_BASE,
     _make_httpx_client,
+    mark_gemini_key_rate_limited,
+    pick_gemini_api_key,
+    resolve_gemini_key_pool,
     resolve_gemini_proxy,
 )
 
 TEAM_DIRECTIONS: List[str] = ["剧情类", "展示类", "玩法类", "解说混剪类", "福利类", "IP/星广类"]
 
 
-def classify_team_direction(rec: Dict[str, Any]) -> tuple:
+def classify_team_direction(rec: Dict[str, Any], is_xianjian: bool = True) -> tuple:
     """Map any analyzed creative deterministically into the team's standard 6 directions + sub-tier."""
     rep = rec.get("report") or {}
     amode = str(rep.get("audio_mode") or "")
@@ -37,17 +39,42 @@ def classify_team_direction(rec: Dict[str, Any]) -> tuple:
     blob = f"{title} {amode} {flow} {seg_tags}"
     blob_l = blob.lower()
 
+    if not is_xianjian:
+        if any(k in blob for k in ("领邮件", "邮件福利", "01折", "0.1折", "零元购", "福利", "抽卡", "礼包", "兑换码", "白嫖", "十连")):
+            return ("福利类", "福利引导")
+        if any(k in blob for k in ("加点", "组合技", "养成", "攻略", "阵容", "战力", "炼妖", "收妖", "法宝")):
+            return ("玩法类", "养成攻略")
+        if any(k in blob_l for k in ("探索", "跑图", "宝箱", "迷宫", "机关", "解谜", "小房间", "修罗", "滑屏", "录屏", "单机", "序列")):
+            return ("玩法类", "单机探索")
+        if any(k in blob for k in ("神器", "武器", "装备卡", "兵器")):
+            return ("展示类", "神器武器展示")
+        if any(k in blob_l for k in ("q版", "微动")):
+            return ("展示类", "Q版微动展示")
+        if any(k in blob for k in ("立绘", "水墨", "场景画风")):
+            return ("展示类", "场景立绘展示")
+        if any(k in blob for k in ("角色展示", "人物展示", "图鉴", "人物cg", "展示", "特效")):
+            return ("展示类", "角色实机展示")
+        if any(k in blob for k in ("结局", "剧情", "回忆", "名场面", "第一人称", "怀旧", "三个人的时光", "决战", "对比")):
+            return ("剧情类", "经典剧情")
+        if any(k in blob for k in ("外采", "星广", "大字报", "片头", "op")):
+            return ("IP/星广类", "IP混剪与外采")
+        if any(k in blob for k in ("解说", "口播", "混剪", "快剪")):
+            return ("解说混剪类", "解说与混剪")
+        if "无口播" in amode or "无连续口播" in amode:
+            return ("玩法类", "单机探索")
+        return ("解说混剪类", "素材混剪")
+
     if any(k in blob for k in ("领邮件", "邮件福利", "01折", "0.1折", "零元购", "福利解说")):
         return ("福利类", "福利解说")
-    if any(k in blob for k in ("擂台", "擂台比武", "仙岛秘境探索", "烧心除妖", "幻境除妖", "名场面", "第一人称", "3d擂台")):
-        return ("剧情类", "仙侠示例经典剧情")
-    if any(k in blob_l for k in ("古塔迷宫", "迷宫", "闪身步", "探索", "技能书", "密道", "机关", "解谜", "序列")):
+    if any(k in blob for k in ("擂台", "比武招亲", "仙灵岛求药", "烧心除妖", "监控彩依", "名场面", "第一人称", "3d擂台")):
+        return ("剧情类", "仙侠Demo经典剧情")
+    if any(k in blob_l for k in ("高塔副本", "迷宫", "闪身步", "探索", "技能书", "密道", "机关", "解谜", "序列")):
         return ("玩法类", "序列探索")
     if any(k in blob for k in ("武器展示", "黄皮纸武器", "木剑", "太极剑", "装备卡", "水墨登录")):
         return ("展示类", "武器展示")
     if any(k in blob for k in ("角色展示", "人物展示", "瓦罗兰特", "侠客展示", "图鉴")):
         return ("展示类", "人物展示")
-    if any(k in blob for k in ("盗版仙侠示例", "大侠立志传", "缝合", "解说", "口播", "掉落ai剧情")):
+    if any(k in blob for k in ("盗版仙侠Demo", "经典单机RPG-A", "缝合", "解说", "口播", "掉落ai剧情")):
         return ("解说混剪类", "怀旧解说混剪")
     if any(k in blob for k in ("星广", "大字报", "外采", "过往素材", "录屏")):
         return ("IP/星广类", "星广与IP混剪")
@@ -55,114 +82,28 @@ def classify_team_direction(rec: Dict[str, Any]) -> tuple:
         return ("玩法类", "序列探索")
     return ("解说混剪类", "好素材混剪")
 
+from .db import db_list_batches, db_replace_all_batches, init_db
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 BATCHES_FILE = DATA_DIR / "batches.json"
 
 _BATCH_LOCK = threading.RLock()
-_MAX_BATCHES = 500
+_MAX_BATCHES = 10000
 _MAX_ITEMS_PER_SUBMIT = 50
 BACKUPS_DIR = DATA_DIR / "backups"
 
 
-def _maybe_daily_backup_batches() -> None:
-    """Silently keep a rolling 14-day daily snapshot of batches.json (atomic, pre-write, strict YYYY-MM-DD prune)."""
-    try:
-        if not BATCHES_FILE.exists():
-            return
-        day_dir = BACKUPS_DIR / datetime.now().strftime("%Y-%m-%d")
-        dst = day_dir / "batches.json"
-        if not dst.exists():
-            day_dir.mkdir(parents=True, exist_ok=True)
-            raw = BATCHES_FILE.read_bytes()
-            tmp = day_dir / f".batches.json.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
-            tmp.write_bytes(raw)
-            os.replace(str(tmp), str(dst))
-            # Prune ONLY valid YYYY-MM-DD backup folders older than 14 days
-            dirs = sorted([
-                d for d in BACKUPS_DIR.iterdir()
-                if d.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d.name)
-            ])
-            for old in dirs[:-14]:
-                for child in old.iterdir():
-                    child.unlink(missing_ok=True)
-                old.rmdir()
-    except Exception:
-        pass
-
-
-def _atomic_write_json(path: Path, obj: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-    content = json.dumps(obj, ensure_ascii=False, indent=2)
-    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        last_exc: Optional[BaseException] = None
-        for attempt in range(5):
-            try:
-                os.replace(str(tmp_path), str(path))
-                last_exc = None
-                break
-            except PermissionError as exc:
-                last_exc = exc
-                time.sleep(0.05 * (2 ** attempt))
-        if last_exc is not None:
-            raise last_exc
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-
-
 def load_batches() -> List[Dict[str, Any]]:
     with _BATCH_LOCK:
-        if not BATCHES_FILE.exists():
-            return []
-        raw_text = ""
-        last_os_err: Optional[BaseException] = None
-        for attempt in range(5):
-            try:
-                raw_text = BATCHES_FILE.read_text(encoding="utf-8")
-                last_os_err = None
-                break
-            except FileNotFoundError:
-                return []
-            except OSError as exc:
-                last_os_err = exc
-                time.sleep(0.05 * (2 ** attempt))
-        if last_os_err is not None:
-            raise RuntimeError(f"无法读取 batches.json（文件暂被占用）：{last_os_err}") from last_os_err
-        try:
-            data = json.loads(raw_text)
-            if not isinstance(data, list):
-                raise ValueError("batches.json root is not a JSON list")
-            return data
-        except (json.JSONDecodeError, ValueError) as exc:
-            ts = int(time.time())
-            corrupt_bak = BATCHES_FILE.parent / f"{BATCHES_FILE.name}.corrupt.{ts}.{uuid.uuid4().hex[:6]}"
-            try:
-                os.replace(str(BATCHES_FILE), str(corrupt_bak))
-            except OSError:
-                pass
-            raise RuntimeError(f"batches.json 解析损坏，已保护性备份至 {corrupt_bak.name}，阻止覆盖写入：{exc}") from exc
+        init_db()
+        return db_list_batches()
 
 
 def save_batches(batches: List[Dict[str, Any]]) -> None:
     with _BATCH_LOCK:
-        _maybe_daily_backup_batches()
-        if len(batches) > _MAX_BATCHES:
-            head = list(batches[:_MAX_BATCHES])
-            overflow_pinned = [x for x in batches[_MAX_BATCHES:] if x.get("pinned")]
-            to_save = head + overflow_pinned
-        else:
-            to_save = list(batches)
-        _atomic_write_json(BATCHES_FILE, to_save)
+        init_db()
+        db_replace_all_batches(list(batches))
 
 
 def parse_batch_inputs(raw_text: str) -> List[str]:
@@ -210,8 +151,8 @@ def parse_batch_inputs(raw_text: str) -> List[str]:
             continue
         # Otherwise split by commas / Chinese commas / pause marks / tabs / spaces
         tokens = re.split(r"[,，、;；\t\s]+", line)
-        # If line looks like a single creative title (e.g. "示例剧情素材（设计师A）V1") with spaces inside? Keep if non-numeric multi-word?
-        # Most buying-ad batch inputs are IDs (200003 100003 200001) or one title per line.
+        # If line looks like a single creative title (e.g. "御灵吸毒气（编导A）SCSC1") with spaces inside? Keep if non-numeric multi-word?
+        # Most buying-ad batch inputs are IDs (100011 236658 200003) or one title per line.
         if len(tokens) > 1 and all(re.fullmatch(r"\d{4,22}", t) for t in tokens if t):
             for t in tokens:
                 _add(t)
@@ -347,22 +288,63 @@ def compute_local_batch_stats(records: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 TEAM_EXPANSION_PLAYBOOK = """
 ## 团队历史验证参考库（拓展建议必须优先从中结合本批实际表现选取，并标明依据，严禁凭空乱造无关老掌机或空泛点子！）
-- 高转化仙侠示例人物池：主角剑客、青衣女主、紫衣侠女、紫衣圣女、红发魔王、青衫侠客、红衣侠客、琴韵仙子、剑派师姐（跑出来的好素材可直接做「换人物」优化）
-- 可拓展仙侠示例经典剧情（适合第一人称 AI 还原或序列探索）：擂台比武、仙岛秘境探索、古塔迷宫救人、密室女盗、经典古墓副本、毒气剧情、古国秘闻剧情、古镇客栈、密室女盗
+- 高转化仙侠Demo人物池：男主角、女主角、紫衣侠女、紫萱、重楼、景天、韩菱纱、柳梦璃、沈欺霜（跑出来的好素材可直接做「换人物」优化）
+- 可拓展仙侠Demo经典剧情（适合第一人称 AI 还原或序列探索）：比武招亲、仙灵岛求药、高塔副本救人、姬三娘、仙4陵墓、毒气剧情、巫王剧情、李大娘客栈、大盗三娘
 - 已验证/待测画风库：
   * 剧情类画风：纯写实、二次元动漫、赛璐璐、国漫、Q版、港片武侠；布景可改客栈对打
   * 人物展示画风：像素、木偶风、JOJO风、手绘风、机甲风；可融入人物 AI 直接口播
-  * 武器展示画风：像素复古（经典复古+3D双版本为主）、黄皮纸、仙侠拆解、AI特效+人物、AI玄幻、巨物、3D画风像素
+  * 武器展示画风：像素复古（仙1+仙4为主）、黄皮纸、仙侠拆解、AI特效+人物、AI玄幻、巨物、3D画风像素
   * 玩法探索地图画风：暖色复古像素、平面像素对战、横版像素
 - 已验证界面/外部融合/技能参考：
   * 界面：瓦罗兰特人物界面、三国志 1-14 人物/登录界面、水墨登录界面换风景/人物/坐骑/武器
-  * 外部单机 RPG 融合：大侠立志传、侠客风云传、龙胤立志传、最终幻想
-  * 技能与热梗：闪身步、武侠大明星技能（学饮刀/排云掌/扫地僧/龙爪手）、实拍搞笑片头、水世界（骑车/开飞机/空中城堡）、奶蛙/高松灯/画地为牢
-- 二创优化方式：武器展示+AI人物口播、好素材横转竖加上下贴福利码、衰退老爆款（如山谷试炼/古塔迷宫）转作起量片头
+  * 外部单机 RPG 融合：经典单机RPG-A、经典单机RPG-B、经典单机RPG-C、最终幻想
+  * 技能与热梗：闪身步、热门肉鸽游戏技能（学饮刀/排云掌/扫地僧/龙爪手）、憨豆片头、水世界（骑车/开飞机/空中城堡）、奶蛙/高松灯/画地为牢
+- 二创优化方式：武器展示+AI人物口播、好素材横转竖加上下贴福利码、衰退老爆款（如新手村/高塔副本）转作起量片头
 """.strip()
 
 
+def _detect_batch_product_context(batch_name: str, records: List[Dict[str, Any]]) -> tuple:
+    """Detect (product_name, is_xianjian) from batch name segment 1 or record titles / zeus_meta.game_names."""
+    bn = (batch_name or "").strip()
+    seg1 = bn.split("-", 1)[0].strip() if "-" in bn else ""
+    known_other_products = ("武侠Demo", "问道", "热血江湖", "传奇", "斗罗", "凡人修仙", "大话", "梦幻", "诛仙", "天龙")
+
+    if "仙侠Demo" in seg1 or "仙侠Demo" in bn:
+        return (seg1 or "示例仙侠RPG"), True
+
+    for kp in known_other_products:
+        if kp in seg1 or kp in bn:
+            return kp, False
+
+    game_counts: Dict[str, int] = {}
+    xianjian_hits = 0
+    for rec in records:
+        zmeta = rec.get("zeus_meta") if isinstance(rec.get("zeus_meta"), dict) else {}
+        gnames = zmeta.get("game_names") if isinstance(zmeta.get("game_names"), list) else []
+        title_s = str(rec.get("title") or "")
+        if "仙侠Demo" in title_s or any("仙侠Demo" in str(g) for g in gnames):
+            xianjian_hits += 1
+        for g in gnames:
+            gs = str(g or "").strip()
+            if gs and "仙侠Demo" not in gs:
+                game_counts[gs] = game_counts.get(gs, 0) + 1
+        for kp in known_other_products:
+            if kp in title_s:
+                game_counts[kp] = game_counts.get(kp, 0) + 1
+
+    if game_counts and xianjian_hits == 0:
+        top_game = max(game_counts.items(), key=lambda x: x[1])[0]
+        return top_game, False
+
+    if seg1 and len(seg1) <= 16 and not re.search(r"^\d+月|周会|月度|素材|复盘|好素材|合集", seg1):
+        if xianjian_hits == 0:
+            return seg1, False
+
+    return "示例仙侠RPG", True
+
+
 def _build_trend_prompt(batch_name: str, records: List[Dict[str, Any]], stats: Dict[str, Any]) -> str:
+    product_name, is_xianjian = _detect_batch_product_context(batch_name, records)
     items_digest: List[str] = []
     # Keep per-item digest compact when batch is large (20-50 videos) so all items fit comfortably
     compact_mode = len(records) >= 12
@@ -392,7 +374,7 @@ def _build_trend_prompt(batch_name: str, records: List[Dict[str, Any]], stats: D
                 break
         vo_str = "无口播" if (is_non_vo and not vo_lines) else (" / ".join(vo_lines) or str(tr_info.get("full_text") or "")[:50] or "-")
         ov = str(core.get("overall_flow") or rep.get("video_synopsis") or "")[: (90 if compact_mode else 140)]
-        pre_dir, pre_sub = classify_team_direction(rec)
+        pre_dir, pre_sub = classify_team_direction(rec, is_xianjian=is_xianjian)
         title_clean = str(rec.get("title") or primary_id)[:56]
 
         items_digest.append(
@@ -402,58 +384,140 @@ def _build_trend_prompt(batch_name: str, records: List[Dict[str, Any]], stats: D
         )
 
     joined_items = "\n".join(items_digest)
+    if is_xianjian:
+        return (
+            f"你是《示例仙侠RPG》买量创意负责人，现在要基于合集「{batch_name}」的 {len(records)} 条好素材，输出一份**可直接用于月度/周度复盘会、结构严谨且不怕素材多**的标准好素材总结报告。\n\n"
+            f"## 本批基础统计\n"
+            f"- 样本数：{stats['total']} 条（买量 {stats['buying_ad_count']} 条 / 热点 {stats['douyin_viral_count']} 条）\n"
+            f"- 画幅与时长：竖屏 {stats['vertical_count']} 条 / 横屏 {stats['horizontal_count']} 条；平均时长 {stats['avg_duration_sec']}s（区间 {stats['min_duration_sec']}s ~ {stats['max_duration_sec']}s）\n"
+            f"- 声画结构：无口播实机 {stats['non_voiceover_count']} 条 / 口播或台词 {stats['voiceover_count']} 条\n\n"
+            f"## 本批 {len(records)} 条素材档案\n{joined_items}\n\n"
+            f"{TEAM_EXPANSION_PLAYBOOK}\n\n"
+            f"## 写作铁律（严格对齐团队月度复盘标准，支持 20~50 条大批量不杂乱！）\n"
+            f"1. **所有素材必须严格收敛到固定 6 大方向之一**（禁止自己乱造零散分类！只允许使用：`剧情类`、`展示类`、`玩法类`、`解说混剪类`、`福利类`、`IP/星广类`；占比总和约 100%）：\n"
+            f"   - `direction_allocation`：给出每个出现方向的占比、细分层级占比（如 `人物展示 15% · 武器展示 15%`、`仙侠Demo经典剧情 30%`、`序列探索 20%`）以及归属的 `design_ids`（优先填设计ID，无设计ID再填视频ID）。\n"
+            f"2. **`category_deep_dives`（分大类拆解总结与拓展方向）**：**必须覆盖 `direction_allocation` 里每一个出现的大类**（按条数从高到低，不要只写前 2 个！），每类写透：\n"
+            f"   - `representative_ids`：挑 2~4 条最具代表性的设计ID；\n"
+            f"   - `core_formula`：1~2 句总结本类这批为什么能跑、主画风/形式是什么；\n"
+            f"   - `expansion_ideas`：2~3 条可直接落地的拓展建议（维度如 `剧情/人物拓展`、`画风/界面拓展`、`布景/玩法拓展`），**必须优先结合本批实测表现与上方「团队历史验证参考库」来提，并且每条必须填 `basis`（参考依据，8~22字，如 `基于本批 200002+486172 实测 + 团队画风库`），绝不凭空编造！**\n"
+            f"3. **`effective_optimizations`（有效优化手段）**：只提炼本批里真正高频起量、可跨素材复用的优化套路（如：憨豆/水世界/登录界面组合片头、众所周知口播+端游序列、原素材换人物/换画风、横转竖加上下贴福利码、衰退老爆款转作起量片头），**不要把 20 条片头逐条硬分类**！\n"
+            f"4. **`top_voiceovers`（精选好口播）**：宁缺毋滥，只挑本批真正出彩、可复用的 2~3 句原话好口播（纯谈文案，不混写画面）；无口播素材单列到 `non_voiceover_material_ids`。\n"
+            f"5. **`material_weekly_briefs`（周报表格第 3 列「素材节奏逻辑」）**：必须覆盖本批**全部 {len(records)} 条**素材！每条仅写 1~2 句极简大白话（严格 26~52 字，**严禁换行符**），写清「什么开头/机制 → 什么机关/迷宫/角色展示 → 什么战斗或收尾」，键 `design_id` 填对应设计ID（无设计ID填视频ID）。\n"
+            f"6. 说人话、禁用公文黑话（赋能、抓手、闭环、心智占领、拉满爽感），严禁编造样本里没有的编号。\n"
+            f"7. 必须严格输出一个合法 JSON 对象（不要输出额外散文）：\n"
+            "```json\n"
+            "{\n"
+            '  "dominant_trend_tag": "6-14字精炼主趋势标题",\n'
+            '  "executive_verdict": "1-2句核心定调（不超过60字）：下月/下周产出主方向占比建议与核心结论。",\n'
+            '  "direction_allocation": [\n'
+            "    {\n"
+            '      "direction": "剧情类",\n'
+            '      "count": 6,\n'
+            '      "ratio_pct": 30,\n'
+            '      "sub_breakdown": "仙侠Demo经典剧情 30%（比武招亲/仙灵岛/高塔副本）",\n'
+            '      "design_ids": ["100012", "486618", "485595"],\n'
+            '      "why_it_works": "1句点透为什么能打（20-34字）"\n'
+            "    }\n"
+            "  ],\n"
+            '  "category_deep_dives": [\n'
+            "    {\n"
+            '      "direction": "剧情类",\n'
+            '      "count": 6,\n'
+            '      "representative_ids": ["100012", "486618", "485595"],\n'
+            '      "core_formula": "1-2句总结本类跑量公式与画风（30-55字）",\n'
+            '      "expansion_ideas": [\n'
+            '        {"dim": "剧情/人物拓展", "basis": "基于本批 100012/486618 + 团队历史验证人物池", "idea": "具体可拓展的剧情或人物方向（22-45字）"},\n'
+            '        {"dim": "画风/界面拓展", "basis": "参考团队月度画风/界面参考库", "idea": "具体可尝试的新画风、界面或布景方向（22-45字）"}\n'
+            "      ]\n"
+            "    }\n"
+            "  ],\n"
+            '  "effective_optimizations": [\n'
+            "    {\n"
+            '      "tag": "高频复用片头",\n'
+            '      "title": "8-14字优化手段标题（如：憨豆/水世界+登录界面组合片头）",\n'
+            '      "design_ids": ["485713", "480265"],\n'
+            '      "how_to": "24-48字讲清怎么用这套手段优化现有好素材或新素材"\n'
+            "    }\n"
+            "  ],\n"
+            '  "pacing_metrics_note": "1-2句总结整体画幅、时长区间与口播/无口播实机节奏分布（不超过48字）",\n'
+            '  "top_voiceovers": [\n'
+            "    {\n"
+            '      "title": "好口播特点短标题（6-12字）",\n'
+            '      "quote": "引述真实出彩口播原话（10-28字）",\n'
+            '      "design_ids": ["200003"],\n'
+            '      "why_good": "1句讲清为什么抓人（18-32字，不写画面）",\n'
+            '      "reusable_angle": "1句可复用口播句式（18-32字，不写画面）"\n'
+            "    }\n"
+            "  ],\n"
+            '  "non_voiceover_material_ids": ["200002"],\n'
+            '  "non_voiceover_note": "若有无口播素材，1句说明其纯画面/音效推进特点（不超过30字；全有口播则留空）",\n'
+            '  "material_weekly_briefs": [\n'
+            '    {"design_id": "200002", "material_id": "视频ID(如有)", "brief": "26-52字极简大白话素材节奏逻辑（无换行），直接贴周报表格第3列"}\n'
+            "  ],\n"
+            '  "risk_material_ids": ["200002"],\n'
+            '  "risk_and_fatigue_alert": "1句同质化/衰退预警与应对建议（不超过48字，如旧爆款转起量片头）"\n'
+            "}\n"
+            "```"
+        )
+
+    # Non-Xianjian product prompt (e.g. 武侠Demo): dynamic product context + fine-grained sub_tiers for UA label comparison
     return (
-        f"你是《仙侠 RPG 示例项目》买量创意负责人，现在要基于合集「{batch_name}」的 {len(records)} 条好素材，输出一份**可直接用于月度/周度复盘会、结构严谨且不怕素材多**的标准好素材总结报告。\n\n"
+        f"你是《{product_name}》买量创意负责人，现在要基于合集「{batch_name}」的 {len(records)} 条素材，输出一份**可直接用于团队周度/月度复盘与投手数据标签对比**的标准好素材趋势总结报告。\n"
+        f"**严格产品边界**：本批素材属于《{product_name}》，请 100% 基于本批《{product_name}》真实画面、角色、剧情与玩法作答，**绝对禁止混入其他产品（如仙侠Demo角色/地图/专属梗）**！\n\n"
         f"## 本批基础统计\n"
         f"- 样本数：{stats['total']} 条（买量 {stats['buying_ad_count']} 条 / 热点 {stats['douyin_viral_count']} 条）\n"
         f"- 画幅与时长：竖屏 {stats['vertical_count']} 条 / 横屏 {stats['horizontal_count']} 条；平均时长 {stats['avg_duration_sec']}s（区间 {stats['min_duration_sec']}s ~ {stats['max_duration_sec']}s）\n"
         f"- 声画结构：无口播实机 {stats['non_voiceover_count']} 条 / 口播或台词 {stats['voiceover_count']} 条\n\n"
         f"## 本批 {len(records)} 条素材档案\n{joined_items}\n\n"
-        f"{TEAM_EXPANSION_PLAYBOOK}\n\n"
-        f"## 写作铁律（严格对齐团队月度复盘标准，支持 20~50 条大批量不杂乱！）\n"
-        f"1. **所有素材必须严格收敛到固定 6 大方向之一**（禁止自己乱造零散分类！只允许使用：`剧情类`、`展示类`、`玩法类`、`解说混剪类`、`福利类`、`IP/星广类`；占比总和约 100%）：\n"
-        f"   - `direction_allocation`：给出每个出现方向的占比、细分层级占比（如 `人物展示 15% · 武器展示 15%`、`仙侠示例经典剧情 30%`、`序列探索 20%`）以及归属的 `design_ids`（优先填设计ID，无设计ID再填视频ID）。\n"
-        f"2. **`category_deep_dives`（分大类拆解总结与拓展方向）**：**必须覆盖 `direction_allocation` 里每一个出现的大类**（按条数从高到低，不要只写前 2 个！），每类写透：\n"
-        f"   - `representative_ids`：挑 2~4 条最具代表性的设计ID；\n"
-        f"   - `core_formula`：1~2 句总结本类这批为什么能跑、主画风/形式是什么；\n"
-        f"   - `expansion_ideas`：2~3 条可直接落地的拓展建议（维度如 `剧情/人物拓展`、`画风/界面拓展`、`布景/玩法拓展`），**必须优先结合本批实测表现与上方「团队历史验证参考库」来提，并且每条必须填 `basis`（参考依据，8~22字，如 `基于本批 200002+200001 实测 + 团队画风库`），绝不凭空编造！**\n"
-        f"3. **`effective_optimizations`（有效优化手段）**：只提炼本批里真正高频起量、可跨素材复用的优化套路（如：实拍搞笑/创意视觉/登录界面组合片头、众所周知口播+端游序列、原素材换人物/换画风、横转竖加上下贴福利码、衰退老爆款转作起量片头），**不要把 20 条片头逐条硬分类**！\n"
-        f"4. **`top_voiceovers`（精选好口播）**：宁缺毋滥，只挑本批真正出彩、可复用的 2~3 句原话好口播（纯谈文案，不混写画面）；无口播素材单列到 `non_voiceover_material_ids`。\n"
-        f"5. **`material_weekly_briefs`（周报表格第 3 列「素材节奏逻辑」）**：必须覆盖本批**全部 {len(records)} 条**素材！每条仅写 1~2 句极简大白话（严格 26~52 字，**严禁换行符**），写清「什么开头/机制 → 什么机关/迷宫/角色展示 → 什么战斗或收尾」，键 `design_id` 填对应设计ID（无设计ID填视频ID）。\n"
-        f"6. 说人话、禁用公文黑话（赋能、抓手、闭环、心智占领、拉满爽感），严禁编造样本里没有的编号。\n"
-        f"7. 必须严格输出一个合法 JSON 对象（不要输出额外散文）：\n"
+        f"## 《{product_name}》6 大方向 + 细分子标签体系（供投手与主管对比跑量结构）\n"
+        f"- 所有素材必须先收敛到固定 6 大方向：`剧情类`、`展示类`、`玩法类`、`解说混剪类`、`福利类`、`IP/星广类`；\n"
+        f"- 同时在每个方向的 `sub_tiers` 与 `sub_breakdown` 中明确细分出可直接用于数据打标的二级标签，重点覆盖：\n"
+        f"  * **单机探索**（大地图跑图/迷宫机关/隐藏宝箱/怀旧单机探索）\n"
+        f"  * **纯展示细分**（`角色实机展示` / `技能特效展示` / `场景画风展示` / `神器武器展示`）\n"
+        f"  * **养成攻略**（阵容搭配/角色强度/战力养成/实战推图）\n"
+        f"  * **经典剧情**（名场面还原/第一人称 POV/角色冲突剧情）\n"
+        f"  * **福利引导**（连抽福利/礼包码/零氪起号/大字报转化）\n\n"
+        f"## 写作铁律\n"
+        f"1. `direction_allocation` 仅允许使用固定 6 大方向，并输出 `sub_tiers` 数组（如 `[{{\"label\": \"单机探索\", \"count\": 3, \"ratio_pct\": 25}}]`）与 `sub_breakdown` 摘要及归属 `design_ids`。\n"
+        f"2. `category_deep_dives` 必须覆盖 `direction_allocation` 中每一个出现的大类，给出 `representative_ids`、`core_formula` 与 2~3 条紧扣《{product_name}》本批样本的 `expansion_ideas`（每条附 `basis` 参考依据）。\n"
+        f"3. `effective_optimizations` 提炼本批可跨素材复用的高频起量优化手段。\n"
+        f"4. `top_voiceovers` 精选 2~3 句真实出彩的原话好口播；无口播素材单列 `non_voiceover_material_ids`。\n"
+        f"5. `material_weekly_briefs` 必须覆盖本批全部 {len(records)} 条素材（每条 26~52 字大白话，严禁换行符，填 `design_id` 与 `material_id`）。\n"
+        f"6. 说人话、禁用公文黑话，严禁编造样本中不存在的 ID 或他游角色。\n"
+        f"7. 严格输出一个合法 JSON 对象：\n"
         "```json\n"
         "{\n"
-        '  "dominant_trend_tag": "6-14字精炼主趋势标题",\n'
-        '  "executive_verdict": "1-2句核心定调（不超过60字）：下月/下周产出主方向占比建议与核心结论。",\n'
+        f'  "dominant_trend_tag": "6-14字精炼主趋势标题（聚焦《{product_name}》本批核心跑量方向）",\n'
+        '  "executive_verdict": "1-2句核心定调（不超过60字）：下周/下月产出方向占比与细分子标签建议。",\n'
         '  "direction_allocation": [\n'
         "    {\n"
-        '      "direction": "剧情类",\n'
+        '      "direction": "展示类",\n'
         '      "count": 6,\n'
         '      "ratio_pct": 30,\n'
-        '      "sub_breakdown": "仙侠示例经典剧情 30%（擂台比武/仙岛秘境/古塔迷宫）",\n'
-        '      "design_ids": ["200001", "200004", "200005"],\n'
+        '      "sub_breakdown": "角色实机展示 15% · 技能特效展示 10% · 场景实机展示 5%",\n'
+        '      "sub_tiers": [{"label": "角色实机展示", "count": 3, "ratio_pct": 15}, {"label": "技能特效展示", "count": 2, "ratio_pct": 10}],\n'
+        '      "design_ids": ["200001"],\n'
         '      "why_it_works": "1句点透为什么能打（20-34字）"\n'
         "    }\n"
         "  ],\n"
         '  "category_deep_dives": [\n'
         "    {\n"
-        '      "direction": "剧情类",\n'
+        '      "direction": "展示类",\n'
         '      "count": 6,\n'
-        '      "representative_ids": ["200001", "200004", "200005"],\n'
+        '      "representative_ids": ["200001"],\n'
         '      "core_formula": "1-2句总结本类跑量公式与画风（30-55字）",\n'
         '      "expansion_ideas": [\n'
-        '        {"dim": "剧情/人物拓展", "basis": "基于本批 200001/200004 + 团队历史验证人物池", "idea": "具体可拓展的剧情或人物方向（22-45字）"},\n'
-        '        {"dim": "画风/界面拓展", "basis": "参考团队月度画风/界面参考库", "idea": "具体可尝试的新画风、界面或布景方向（22-45字）"}\n'
+        f'        {{"dim": "剧情/人物拓展", "basis": "基于本批《{product_name}》高赞实测样本", "idea": "具体可拓展的角色、剧情或场景方向（22-45字）"}},\n'
+        '        {"dim": "画风/玩法拓展", "basis": "基于本批细分子标签占比", "idea": "具体可尝试的实机展示、探索或养成方向（22-45字）"}\n'
         "      ]\n"
         "    }\n"
         "  ],\n"
         '  "effective_optimizations": [\n'
         "    {\n"
-        '      "tag": "高频复用片头",\n'
-        '      "title": "8-14字优化手段标题（如：实拍搞笑/创意视觉+登录界面组合片头）",\n'
-        '      "design_ids": ["200002", "200003"],\n'
-        '      "how_to": "24-48字讲清怎么用这套手段优化现有好素材或新素材"\n'
+        '      "tag": "高频复用优化",\n'
+        '      "title": "8-14字优化手段标题",\n'
+        '      "design_ids": ["200001"],\n'
+        '      "how_to": "24-48字讲清怎么复用到新素材"\n'
         "    }\n"
         "  ],\n"
         '  "pacing_metrics_note": "1-2句总结整体画幅、时长区间与口播/无口播实机节奏分布（不超过48字）",\n'
@@ -466,13 +530,13 @@ def _build_trend_prompt(batch_name: str, records: List[Dict[str, Any]], stats: D
         '      "reusable_angle": "1句可复用口播句式（18-32字，不写画面）"\n'
         "    }\n"
         "  ],\n"
-        '  "non_voiceover_material_ids": ["200002"],\n'
+        '  "non_voiceover_material_ids": [],\n'
         '  "non_voiceover_note": "若有无口播素材，1句说明其纯画面/音效推进特点（不超过30字；全有口播则留空）",\n'
         '  "material_weekly_briefs": [\n'
-        '    {"design_id": "200002", "material_id": "视频ID(如有)", "brief": "26-52字极简大白话素材节奏逻辑（无换行），直接贴周报表格第3列"}\n'
+        '    {"design_id": "200001", "material_id": "视频ID(如有)", "brief": "26-52字极简大白话素材节奏逻辑（无换行），直接贴周报表格第3列"}\n'
         "  ],\n"
-        '  "risk_material_ids": ["200002"],\n'
-        '  "risk_and_fatigue_alert": "1句同质化/衰退预警与应对建议（不超过48字，如旧爆款转起量片头）"\n'
+        '  "risk_material_ids": [],\n'
+        '  "risk_and_fatigue_alert": "1句同质化/衰退预警与应对建议（不超过48字）"\n'
         "}\n"
         "```"
     )
@@ -507,10 +571,11 @@ def _build_default_weekly_briefs(records: List[Dict[str, Any]]) -> Dict[str, str
 
 
 def _build_local_fallback_trend(batch_name: str, records: List[Dict[str, Any]], stats: Dict[str, Any], err_note: str = "") -> Dict[str, Any]:
+    _product_name, is_xianjian = _detect_batch_product_context(batch_name, records)
     dir_map: Dict[str, Dict[str, Any]] = {}
     total = max(1, len(records))
     for rec in records:
-        d, sub = classify_team_direction(rec)
+        d, sub = classify_team_direction(rec, is_xianjian=is_xianjian)
         pid = str(rec.get("design_id") or rec.get("material_id") or rec.get("id") or "").strip()
         bucket = dir_map.setdefault(d, {"ids": [], "subs": {}})
         if pid:
@@ -525,11 +590,16 @@ def _build_local_fallback_trend(batch_name: str, records: List[Dict[str, Any]], 
         cnt = len(dir_map[d]["ids"])
         pct = round(cnt * 100 / total)
         sub_str = " · ".join(f"{sn} {round(sc * 100 / total)}%" for sn, sc in dir_map[d]["subs"].items())
+        sub_tiers = [
+            {"label": sn, "count": sc, "ratio_pct": round(sc * 100 / total)}
+            for sn, sc in dir_map[d]["subs"].items()
+        ]
         alloc.append({
             "direction": d,
             "count": cnt,
             "ratio_pct": pct,
             "sub_breakdown": sub_str,
+            "sub_tiers": sub_tiers,
             "design_ids": dir_map[d]["ids"],
             "why_it_works": f"本批归类 {cnt} 条（占比 {pct}%），点击代表设计 ID 可直达原片复盘。",
         })
@@ -570,18 +640,25 @@ def _build_local_fallback_trend(batch_name: str, records: List[Dict[str, Any]], 
 
 
 def _call_gemini_text_json(prompt: str, cfg: Dict[str, Any], timeout_sec: float = 95.0) -> Optional[tuple]:
-    """Primary Gemini text API synthesis with transient 429/5xx retry and high maxOutputTokens."""
-    api_key = str(cfg.get("gemini_api_key") or "").strip()
-    if not api_key:
+    """Primary Gemini text API synthesis with true multi-key 429 rotation and transient 5xx retry."""
+    pool = resolve_gemini_key_pool(cfg)
+    if not pool:
         return None
     model = str(cfg.get("gemini_model") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
     proxy_url = resolve_gemini_proxy(cfg)
     url = f"{GEMINI_API_BASE}/v1beta/models/{model}:generateContent"
     use_thinking = True
+    tried_keys: set = set()
+    max_attempts = max(3, min(6, len(pool) + 2))
+    pending_sleep = 0.0
 
-    for attempt, wait_s in enumerate((0, 3, 6)):
-        if wait_s > 0:
-            time.sleep(wait_s)
+    for attempt in range(max_attempts):
+        if pending_sleep > 0:
+            time.sleep(pending_sleep)
+            pending_sleep = 0.0
+        api_key = pick_gemini_api_key(cfg, exclude_keys=tried_keys) or pick_gemini_api_key(cfg)
+        if not api_key:
+            return None
         gen_cfg: Dict[str, Any] = {
             "temperature": 0.25,
             "maxOutputTokens": 16384,
@@ -601,7 +678,21 @@ def _call_gemini_text_json(prompt: str, cfg: Dict[str, Any], timeout_sec: float 
                 body["generationConfig"].pop("thinkingConfig", None)
                 with _make_httpx_client(timeout_sec, proxy_url) as client:
                     resp = client.post(url, headers={"x-goog-api-key": api_key, "Content-Type": "application/json"}, json=body)
-            if resp.status_code == 429 or resp.status_code >= 500:
+            if resp.status_code == 429:
+                mark_gemini_key_rate_limited(api_key, cooldown_sec=30.0)
+                tried_keys.add(api_key)
+                if len(tried_keys) >= len(pool):
+                    tried_keys.clear()
+                    pending_sleep = min(8.0, 3.0 + attempt * 2.0)
+                continue
+            if resp.status_code in (401, 403):
+                mark_gemini_key_rate_limited(api_key, cooldown_sec=120.0)
+                tried_keys.add(api_key)
+                if len(tried_keys) >= len(pool):
+                    return None
+                continue
+            if resp.status_code >= 500:
+                pending_sleep = min(6.0, 2.5 + attempt * 1.5)
                 continue
             if resp.status_code >= 400:
                 return None
@@ -619,6 +710,7 @@ def _call_gemini_text_json(prompt: str, cfg: Dict[str, Any], timeout_sec: float 
             if parsed:
                 return (parsed, model)
         except Exception:
+            pending_sleep = 2.0
             continue
     return None
 
@@ -636,7 +728,7 @@ def generate_batch_trend_report(
     prompt = _build_trend_prompt(batch_name, records, stats)
     t0 = time.time()
     mode = str(cfg.get("analysis_mode") or "gemini_api").strip().lower()
-    has_gemini_key = bool(str(cfg.get("gemini_api_key") or "").strip())
+    has_gemini_key = bool(resolve_gemini_key_pool(cfg))
     parsed: Optional[Dict[str, Any]] = None
     used_model = ""
     last_err = ""

@@ -10,6 +10,9 @@ const state = {
   lastFailedJobId: null,
   extReady: false,
   extensionPath: "",
+  mktHostLoggedIn: false,
+  zeusHostLoggedIn: false,
+  assetSource: "", // "" | "zeus" | "mkt" (manual 2-choice for numeric IDs)
   batchEnabled: true,
   analysisMode: "gemini_api",
   geminiConfigured: false,
@@ -20,6 +23,30 @@ const state = {
   ollamaConfigured: false,
   geminiWebUrl: "https://gemini.google.com/app",
   aiStudioUrl: "https://aistudio.google.com/prompts/new_chat",
+  batchPerfMode: "ex_whale", // "ex_whale" | "raw"
+  batchPerfSort: "default", // "default" | "spend" | "roi" | "ret1" | "pay_rate"
+  batchPerfFilter: "all", // "all" | "__whale__" | <category>
+  batchPerfBatchId: "",
+  perfVideoMap: {},
+  currentUser: null,
+  isAdmin: false,
+  hasAdmin: true,
+  hasAnyUser: true,
+  teams: [
+    { code: "creative", label: "创意组" },
+    { code: "design", label: "设计组" },
+    { code: "ua_toutiao", label: "投放（头条）" },
+    { code: "ua_tencent", label: "投放（腾讯）" },
+    { code: "management", label: "管理/其他" },
+  ],
+  productOptions: ["仙侠Demo", "武侠Demo"],
+  extToken: "",
+  extTokenExp: 0,
+  homeBatchScope: "all",
+  libScope: "all",
+  historyScope: "all",
+  batchCreateVis: "private",
+  visModalMode: "private",
 };
 
 const CANONICAL_ASSET_CATEGORIES = [
@@ -55,7 +82,7 @@ function inferFallbackAssetCategory(record) {
   ]
     .join(" ")
     .toLowerCase();
-  if (/ip|星广|情怀|主角剑客|青衣女主|紫衣侠女|仙侠示例1|端游|28年|主题曲/.test(hay)) return "IP/星广类";
+  if (/ip|星广|情怀|男主角|女主角|紫衣侠女|仙侠Demo1|端游|28年|主题曲/.test(hay)) return "IP/星广类";
   if (/福利|白嫖|抽卡|十连|礼包|兑换码|送神兽|送vip|开局送/.test(hay)) return "福利类";
   if (/解说|混剪|口播|测评|安利|盘点|真人出镜/.test(hay)) return "解说混剪类";
   if (/玩法|实机|副本|爬塔|养成|抽箱|合成|策略|布阵|回合/.test(hay)) return "玩法类";
@@ -202,17 +229,25 @@ function syncContentModeHint() {
   if (!hint) return;
   const q = ($("queryInput")?.value || "").trim();
   const eng = getActiveEngineShortLabel();
+  const effSrc = resolveEffectiveAssetSource(q, state.assetSource || "auto");
   if (state.contentMode === "douyin_viral") {
     hint.textContent = `已指定「泛娱乐热点」模式：走 ${eng} 拆解前 10s 吸睛钩子、高赞热评与去皮起量公式`;
     hint.classList.add("is-douyin-detected");
   } else if (state.contentMode === "buying_ad") {
-    hint.textContent = `已指定「游戏买量广告」模式：走 ${eng} 执行前 3s 钩子 + 细粒度卖点与跑量转化拆解`;
+    const srcTag = effSrc === "zeus" ? "宙斯后台" : effSrc === "mkt" ? "MKT 后台" : "请先选 MKT / 宙斯后台";
+    hint.textContent = `已指定「游戏买量广告」模式（${srcTag}）：走 ${eng} 执行前 3s 钩子 + 细粒度卖点与跑量转化拆解`;
+    hint.classList.add("is-douyin-detected");
+  } else if (effSrc === "zeus") {
+    hint.textContent = `已指向「宙斯后台 (zeus.example.com)」：支持《武侠Demo》等设计 ID / 链接直接无水印拉片 (${eng})`;
+    hint.classList.add("is-douyin-detected");
+  } else if (effSrc === "mkt") {
+    hint.textContent = `已指向「MKT 后台 (mkt.example.com)」：支持《仙侠Demo》等设计 ID / 链接直接无水印拉片 (${eng})`;
     hint.classList.add("is-douyin-detected");
   } else if (isDouyinText(q)) {
     hint.textContent = `抖音链接秒级分流（零额外 AI 开销）：1 分钟以内 → 买量素材拉片 (${eng})；超 1 分 30 秒 → 热点起量拆解 (${eng})`;
     hint.classList.add("is-douyin-detected");
   } else {
-    hint.textContent = `零 AI 开销自动分发：MKT 设计 ID / 1 分钟内抖音视频 → 买量拉片 (${eng})；超 1 分 30 秒抖音长片 → 热点拆解 (${eng})`;
+    hint.textContent = `输入纯数字设计 ID 请先选择 MKT / 宙斯后台；1 分钟内视频 → 买量拉片 (${eng})；超 1 分 30 秒抖音长片 → 热点拆解 (${eng})`;
     hint.classList.remove("is-douyin-detected");
   }
 }
@@ -249,7 +284,7 @@ function setWorkspaceMode(mode) {
     }
     topbarMount?.classList.remove("hidden");
     searchSection?.classList.add("hidden");
-    if (queryInput) queryInput.placeholder = "输入设计 ID、MKT 网址或抖音视频链接…";
+    if (queryInput) queryInput.placeholder = "输入 MKT / 宙斯设计 ID、素材网址或抖音视频链接…";
     if (submitBtn) submitBtn.textContent = "诊断";
   } else {
     if (form && heroMount && form.parentElement !== heroMount) {
@@ -257,7 +292,7 @@ function setWorkspaceMode(mode) {
     }
     topbarMount?.classList.add("hidden");
     searchSection?.classList.remove("hidden");
-    if (queryInput) queryInput.placeholder = "输入设计 ID、MKT 网址、抖音分享链接（v.douyin.com…），或拖入本地 MP4…";
+    if (queryInput) queryInput.placeholder = "输入 MKT / 宙斯设计 ID、宙斯网址（zeus.example.com…）、抖音分享链接，或拖入本地 MP4…";
     if (submitBtn) submitBtn.textContent = "开始诊断";
   }
   setTimeout(() => {
@@ -330,12 +365,47 @@ function setActiveReportTab(tab) {
 /* ============================================================
  * Chrome Companion Extension Messaging
  * ============================================================ */
+const pendingExtAuthResets = new Map();
+const pendingExtOpenPageReqs = new Map();
+
+function resetExtensionAuthCircuit(platform = "all") {
+  if (!state.extReady && !getExtVersion()) return Promise.resolve(false);
+  const cleanPlat = platform === "mkt" || platform === "zeus" ? platform : "all";
+  return new Promise((resolve) => {
+    const requestId = "rst_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+    const timer = setTimeout(() => {
+      pendingExtAuthResets.delete(requestId);
+      resolve(false);
+    }, 350);
+    pendingExtAuthResets.set(requestId, (ok) => {
+      clearTimeout(timer);
+      resolve(Boolean(ok));
+    });
+    window.postMessage(
+      { type: "XJ_EXT_RESET_AUTH", requestId, platform: cleanPlat },
+      window.location.origin
+    );
+  });
+}
+
 window.addEventListener("message", (event) => {
   if (event.source !== window || !event.data) return;
   const msg = event.data;
   if (msg.type === "XJ_EXT_READY") {
     state.extReady = true;
     updateExtPill();
+  } else if (msg.type === "XJ_EXT_OPEN_EXTENSIONS_ACK") {
+    const cb = pendingExtOpenPageReqs.get(msg.requestId);
+    if (cb) {
+      pendingExtOpenPageReqs.delete(msg.requestId);
+      cb(Boolean(msg.ok));
+    }
+  } else if (msg.type === "XJ_EXT_RESET_AUTH_ACK") {
+    const cb = pendingExtAuthResets.get(msg.requestId);
+    if (cb) {
+      pendingExtAuthResets.delete(msg.requestId);
+      cb(msg.ok);
+    }
   } else if (msg.type === "XJ_PROGRESS") {
     if (pendingExtRequests.has(msg.requestId) && msg.message) {
       $("loadingSub").textContent = msg.message;
@@ -349,38 +419,204 @@ window.addEventListener("message", (event) => {
   }
 });
 
+function getRecommendedExtVersion() {
+  return String(state.recommendedExtensionVersion || "1.2.7").trim() || "1.2.7";
+}
+
+function openChromeExtensionsPage() {
+  const extVer = getExtVersion();
+  const latestVer = getRecommendedExtVersion();
+  const fallbackCopy = (hintText) => {
+    copyText("chrome://extensions", hintText);
+  };
+  if (!(state.extReady || extVer)) {
+    fallbackCopy("首次安装受 Chrome 安全限制：已复制 chrome://extensions，请新建标签页粘贴回车打开（装好伴侣后即可 1 键直跳）");
+    return;
+  }
+  const requestId = "extpg_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+  const timer = setTimeout(() => {
+    if (pendingExtOpenPageReqs.has(requestId)) {
+      pendingExtOpenPageReqs.delete(requestId);
+      fallbackCopy(`已复制 chrome://extensions（粘贴到地址栏回车打开；升级至 v${latestVer} 后点此将直接 1 秒跳转）`);
+    }
+  }, 420);
+  pendingExtOpenPageReqs.set(requestId, (ok) => {
+    clearTimeout(timer);
+    if (!ok) {
+      fallbackCopy("已复制 chrome://extensions，请在 Chrome 地址栏粘贴回车打开");
+    }
+  });
+  window.postMessage({ type: "XJ_EXT_OPEN_EXTENSIONS_PAGE", requestId }, window.location.origin);
+}
+
+function isExtZeusReady() {
+  const extVer = getExtVersion();
+  return Boolean(extVer && isVersionAtLeast(extVer, "1.2.6"));
+}
+
 function updateExtPill() {
   const dot = $("extStatusDot");
   const txt = $("extStatusText");
   const btn = $("extStatusBtn");
+  const hostNote = $("hostLoginStatusNote");
+  const liveBanner = $("extModalLiveBanner");
+  const latestVer = getRecommendedExtVersion();
+  if ($("extModalLatestVer1")) $("extModalLatestVer1").textContent = `v${latestVer}`;
+  if ($("extModalLatestVer2")) $("extModalLatestVer2").textContent = latestVer;
+  const dlBtn = $("downloadExtZipBtn");
+  if (dlBtn) dlBtn.href = `/static/mkt_companion_ext.zip?v=${encodeURIComponent(latestVer)}`;
+
+  if (hostNote) {
+    const mktTxt = state.mktHostLoggedIn ? "MKT 已登录" : "MKT 未登录";
+    const zeusTxt = state.zeusHostLoggedIn ? "宙斯已登录" : "宙斯未登录";
+    hostNote.textContent = `当前主机公共会话状态：${mktTxt} · ${zeusTxt}`;
+  }
+  const extVer = getExtVersion();
+  const extSupportsZeus = isExtZeusReady();
+  const isLatest = Boolean(extVer && isVersionAtLeast(extVer, latestVer));
+
+  if (liveBanner) {
+    if ((state.extReady || extVer) && isLatest) {
+      liveBanner.textContent = `当前已连接：双后台伴侣 v${extVer}（已是最新版，支持一键直跳扩展页与 MKT / 宙斯防多弹窗拉片）。如需给同事分享或重装，可直接点下方下载。`;
+    } else if ((state.extReady || extVer) && extSupportsZeus) {
+      liveBanner.textContent = `当前已连接：双后台伴侣 v${extVer}（可正常拉片，服务器已有新版 v${latestVer}：插件弹窗新增一键下载与直达 Chrome 扩展页，推荐点下方更新）。`;
+    } else if (state.extReady || extVer) {
+      liveBanner.textContent = `检测到旧版伴侣 v${extVer || "旧版"}，请先点下方按钮下载最新版 v${latestVer} 并到扩展页刷新。`;
+    } else {
+      liveBanner.textContent = `尚未检测到 Chrome 双后台伴侣插件：点下方按钮一键下载 v${latestVer} 压缩包，解压后在扩展页「加载已解压的扩展程序」即可。`;
+    }
+  }
+
   if (!dot || !txt || !btn) return;
-  if (state.extReady || document.documentElement.dataset.xjExtVersion) {
+  if ((state.extReady || extVer) && extSupportsZeus) {
     state.extReady = true;
     dot.className = "status-dot dot-ok";
-    txt.textContent = "MKT 伴侣";
-    btn.title = "Chrome 伴侣扩展已连接，可直接输入设计 ID 或 MKT 链接拉片";
+    txt.textContent = isLatest ? "双后台伴侣" : `伴侣可升 v${latestVer}`;
+    btn.title = isLatest
+      ? `Chrome 伴侣扩展 v${extVer} 已连接（点击可下载最新包或 1 键直达 Chrome 扩展程序页）`
+      : `当前 v${extVer} 可用，服务器已有新版 v${latestVer}（点击打开下载与一键跳转）`;
     $("batchModalExtWarn")?.classList.add("hidden");
     $("batchViewExtWarn")?.classList.add("hidden");
-  } else if (state.mktHostLoggedIn) {
+  } else if (state.extReady || extVer) {
+    state.extReady = true;
+    dot.className = "status-dot dot-warn";
+    txt.textContent = `伴侣需升 v${latestVer}`;
+    btn.title = `检测到旧版伴侣 ${extVer ? "v" + extVer : ""}；点击此处下载并升级 v${latestVer}`;
+  } else if (state.mktHostLoggedIn && state.zeusHostLoggedIn) {
     dot.className = "status-dot dot-ok";
-    txt.textContent = "MKT 已就绪";
-    btn.title = "公司主机已保存 MKT 登录态，全组可直接输入设计 ID / 视频 ID 免插件拉片";
+    txt.textContent = "双后台已就绪";
+    btn.title = "公司主机已登录 MKT 与宙斯双后台（点击也可下载双后台伴侣插件）";
     $("batchModalExtWarn")?.classList.add("hidden");
     $("batchViewExtWarn")?.classList.add("hidden");
+  } else if (state.mktHostLoggedIn || state.zeusHostLoggedIn) {
+    dot.className = "status-dot dot-ok";
+    txt.textContent = state.zeusHostLoggedIn ? "宙斯已就绪" : "MKT 已就绪";
+    btn.title = state.zeusHostLoggedIn
+      ? "公司主机已登录宙斯后台（点击可下载伴侣插件或补登 MKT）"
+      : "公司主机已登录 MKT 后台（点击可下载伴侣插件或补登宙斯）";
   } else {
     dot.className = "status-dot dot-warn";
-    txt.textContent = "配置 MKT 拉片";
-    btn.title = "点击在主机一键登录 MKT（全组免插件）或查看 Chrome 伴侣安装说明";
+    txt.textContent = "配置双后台拉片";
+    btn.title = `点击安装 Chrome 双后台伴侣 v${latestVer}（支持一键更新与直达扩展页）`;
   }
 }
 
-function callExtensionMktSearchAndAnalyze(searchQuery, formFields) {
+function normalizeAssetSource(val) {
+  const s = String(val || "auto").trim().toLowerCase();
+  return s === "zeus" || s === "mkt" ? s : "auto";
+}
+
+function isStrictZeusUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    return u.protocol === "https:" && u.hostname.toLowerCase() === "zeus.example.com";
+  } catch {
+    return false;
+  }
+}
+
+function hasZeusPrefix(rawText) {
+  return /^(?:zeus|宙斯)\s*[:：]\s*\d{4,12}$/i.test(String(rawText || "").trim());
+}
+
+function resolveEffectiveAssetSource(query, preferredSource = "auto") {
+  const q = String(query || "").trim();
+  const u = extractFirstUrl(q);
+  if ((u && isStrictZeusUrl(u)) || hasZeusPrefix(q)) return "zeus";
+  if (u && isStrictMktUrl(u)) return "mkt";
+  return normalizeAssetSource(preferredSource);
+}
+
+function formatAssetSourceLabel(src) {
+  const s = normalizeAssetSource(src);
+  if (s === "zeus") return "宙斯后台";
+  if (s === "mkt") return "MKT 后台";
+  return "";
+}
+
+function isVersionAtLeast(ver, minVer) {
+  const a = String(ver || "").split(".").map((n) => parseInt(n, 10) || 0);
+  const b = String(minVer || "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const av = a[i] || 0;
+    const bv = b[i] || 0;
+    if (av > bv) return true;
+    if (av < bv) return false;
+  }
+  return true;
+}
+
+async function ensureExtToken() {
+  if (!state.currentUser) return "";
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (state.extToken && state.extTokenExp > nowSec + 300) {
+    return state.extToken;
+  }
+  try {
+    const r = await fetch("/api/auth/ext-token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (!r.ok) return "";
+    const d = await r.json();
+    state.extToken = String(d.ext_token || "");
+    state.extTokenExp = Number(d.expires_at || 0);
+    if (state.extToken) {
+      window.postMessage({ type: "XJ_EXT_SYNC_TOKEN", token: state.extToken }, window.location.origin);
+    }
+    return state.extToken;
+  } catch {
+    return "";
+  }
+}
+
+function getSingleAnalyzeVisibilityFields() {
+  const sel = $("singleVisSelect");
+  const vis = (sel && sel.value) || "private";
+  const myTeam = state.currentUser?.team_group || "";
+  return {
+    visibility: vis,
+    visible_teams: vis === "team" && myTeam ? JSON.stringify([myTeam]) : "",
+  };
+}
+
+async function callExtensionMktSearchAndAnalyze(searchQuery, formFields, assetSource = "auto") {
+  const src = normalizeAssetSource(assetSource || (formFields && formFields.asset_source));
+  const extTok = await ensureExtToken();
+  const visFields = formFields && formFields.batch_id ? {} : getSingleAnalyzeVisibilityFields();
+  const mergedFields = {
+    ...visFields,
+    ...(formFields || {}),
+    asset_source: src,
+    ...(extTok ? { ext_token: extTok } : {}),
+  };
   return new Promise((resolve) => {
     const requestId = "req_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
     const timer = setTimeout(() => {
       if (pendingExtRequests.has(requestId)) {
         pendingExtRequests.delete(requestId);
-        resolve({ ok: false, error: "MKT 搜索拉片超时，请重试或直接拖入 MP4。" });
+        resolve({ ok: false, error: "后台搜索拉片超时，请重试或直接拖入 MP4。" });
       }
     }, 180000);
 
@@ -390,7 +626,10 @@ function callExtensionMktSearchAndAnalyze(searchQuery, formFields) {
         resolve(res);
       },
     });
-    window.postMessage({ type: "XJ_MKT_SEARCH_AND_ANALYZE", requestId, searchQuery, formFields }, "*");
+    window.postMessage(
+      { type: "XJ_MKT_SEARCH_AND_ANALYZE", requestId, searchQuery, assetSource: src, formFields: mergedFields },
+      window.location.origin
+    );
   });
 }
 
@@ -411,15 +650,25 @@ function isMktSearchQuery(rawText) {
   const s = (rawText || "").trim();
   if (!s) return false;
   if (isDouyinText(s)) return false;
-  if (/^https?:\/\/mkt\.example\.com\/file\/video_list/i.test(s)) return true;
+  if (hasZeusPrefix(s)) return true;
+  if (/^https?:\/\/market\.shouyou\.xy\.com\/file\/video_list/i.test(s)) return true;
   if (/^https?:\/\//i.test(s)) return false;
-  if (/^\d{5,8}$/.test(s)) return true;
-  if (/^\d{5,8}-\d{5,8}-.+/.test(s)) return true;
+  if (/^\d{4,10}$/.test(s)) return true;
+  if (/^\d{4,10}-\d{4,10}-.+/.test(s)) return true;
   if (s.length <= 90 && !/[。！？\n]/.test(s)) return true;
   return false;
 }
 
-function callExtensionFetchAndAnalyze(url, formFields) {
+async function callExtensionFetchAndAnalyze(url, formFields, assetSource = "auto") {
+  const src = normalizeAssetSource(assetSource || (formFields && formFields.asset_source));
+  const extTok = await ensureExtToken();
+  const visFields = formFields && formFields.batch_id ? {} : getSingleAnalyzeVisibilityFields();
+  const mergedFields = {
+    ...visFields,
+    ...(formFields || {}),
+    asset_source: src,
+    ...(extTok ? { ext_token: extTok } : {}),
+  };
   return new Promise((resolve) => {
     const requestId = "req_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
     const timer = setTimeout(() => {
@@ -435,7 +684,10 @@ function callExtensionFetchAndAnalyze(url, formFields) {
         resolve(res);
       },
     });
-    window.postMessage({ type: "XJ_FETCH_AND_ANALYZE", requestId, url, formFields }, "*");
+    window.postMessage(
+      { type: "XJ_FETCH_AND_ANALYZE", requestId, url, assetSource: src, formFields: mergedFields },
+      window.location.origin
+    );
   });
 }
 
@@ -1539,6 +1791,8 @@ function initFloatingVideoControls() {
       $("settingsModal")?.classList.add("hidden");
       $("historyDrawer")?.classList.add("hidden");
       $("batchesDrawer")?.classList.add("hidden");
+      $("accountModal")?.classList.add("hidden");
+      $("batchVisModal")?.classList.add("hidden");
       closeBatchCreateModal();
       return;
     }
@@ -1556,6 +1810,9 @@ function initFloatingVideoControls() {
       !$("settingsModal")?.classList.contains("hidden") ||
       !$("historyDrawer")?.classList.contains("hidden") ||
       !$("batchesDrawer")?.classList.contains("hidden") ||
+      !$("accountModal")?.classList.contains("hidden") ||
+      !$("batchVisModal")?.classList.contains("hidden") ||
+      !$("authGateModal")?.classList.contains("hidden") ||
       !$("batchCreateModal")?.classList.contains("hidden")
     ) {
       return;
@@ -1645,21 +1902,34 @@ async function loadMeta() {
     const res = await fetch("/api/meta");
     const data = await res.json();
     state.extensionPath = data.extension_path || "";
+    state.recommendedExtensionVersion = data.recommended_extension_version || data.min_extension_version || "1.2.7";
     state.mktHostLoggedIn = Boolean(data.mkt_logged_in);
+    state.zeusHostLoggedIn = Boolean(data.zeus_host_logged_in);
     state.lanEnabled = Boolean(data.lan_enabled);
     state.batchEnabled = data.batch_enabled !== false;
     state.envLabel = String(data.env_label || "").trim();
-    state.maxWorkers = Number((data.queue || {}).max_workers || 4);
+    state.maxWorkers = Number((data.queue || {}).max_workers || 6);
     state.analysisMode = data.analysis_mode || "gemini_api";
+    if (Array.isArray(data.teams) && data.teams.length) {
+      state.teams = data.teams;
+    }
+    if (Array.isArray(data.products) && data.products.length) {
+      mergeProductOptions(data.products);
+    }
+    state.hasAdmin = data.has_admin !== false;
+    state.hasAnyUser = data.has_any_user !== false;
+    state.requiresBootstrapToken = Boolean(data.requires_bootstrap_token);
+    state.currentUser = data.authenticated && data.current_user ? data.current_user : null;
+    state.isAdmin = Boolean(data.is_admin);
+    hydrateInitiatedBatchIdsForCurrentUser();
+    applyAuthUiState();
 
-    // Gate Batch Collection / Asset Library UI strictly by backend feature flag
-    $("batchesBtn")?.classList.toggle("hidden", !state.batchEnabled);
+    // Gate Batch Collection / Asset Library UI strictly by backend feature flag & login state
+    $("batchesBtn")?.classList.toggle("hidden", !state.batchEnabled || !state.currentUser);
     $("openBatchCreateBtn")?.classList.toggle("hidden", !state.batchEnabled);
     $("homeOpenLibraryBtn")?.classList.toggle("hidden", !state.batchEnabled);
-    if (!state.batchEnabled) {
+    if (!state.batchEnabled || !state.currentUser) {
       $("homeBatchesSection")?.classList.add("hidden");
-    } else {
-      loadHomeBatches();
     }
     const envBadge = $("envModeBadge");
     if (envBadge) {
@@ -1733,7 +2003,7 @@ async function loadMeta() {
     }
     syncContentModeHint();
     updateExtPill();
-    window.postMessage({ type: "XJ_EXT_PING" }, "*");
+    window.postMessage({ type: "XJ_EXT_PING" }, window.location.origin);
   } catch (err) {
     console.error(err);
   } finally {
@@ -1826,11 +2096,12 @@ function startPollingJob(jobId, initialTitle) {
       $("jobPctText").textContent = `${pct}%`;
 
       if (st.status === "queued") {
+        const etaTxt = st.eta_sec > 0 ? ` · 预计约 ${st.eta_sec}s` : "";
         $("loadingTitle").textContent =
           st.queue_ahead > 0
-            ? `任务排队中（前方还有 ${st.queue_ahead} 个视频正在处理）`
-            : "已进入诊断队列，即将开始执行…";
-        $("loadingSub").textContent = st.stage || "按顺序执行抽帧、音轨检测与视觉拆解";
+            ? `公平并发排队中（前方 ${st.queue_ahead} 条${etaTxt}）`
+            : "已进入公平并发队列，即将开始执行…";
+        $("loadingSub").textContent = st.stage || "按人公平轮转调度，单条诊断自动走快车道";
       } else {
         $("loadingTitle").textContent = st.stage || "正在执行拉片与视觉诊断…";
         $("loadingSub").textContent =
@@ -1877,7 +2148,19 @@ function startPollingJob(jobId, initialTitle) {
 async function runAnalyze({ demoMode = "" } = {}) {
   const query = $("queryInput").value.trim();
   if (!demoMode && !state.selectedFile && !query) {
-    showToast("请先输入设计 ID、粘贴 MKT / 抖音链接或拖入本地 MP4");
+    showToast("请先输入设计 ID（MKT / 宙斯）、粘贴链接或拖入本地 MP4");
+    return;
+  }
+  if (
+    !demoMode &&
+    !state.selectedFile &&
+    /^\d{4,12}$/.test(query) &&
+    state.assetSource !== "mkt" &&
+    state.assetSource !== "zeus"
+  ) {
+    $("assetSourceSelect")?.classList.add("is-invalid");
+    $("assetSourceSelect")?.focus();
+    showToast("输入纯数字设计 ID 时，请先手动选择素材后台（MKT 后台 / 宙斯后台二选一）");
     return;
   }
   const navSeq = ++__viewNavSeq;
@@ -1887,8 +2170,10 @@ async function runAnalyze({ demoMode = "" } = {}) {
   $("submitBtn").disabled = true;
   $("jobErrorCard").classList.add("hidden");
 
+  const effectiveSource = resolveEffectiveAssetSource(query, state.assetSource || "auto");
+
   // Instant Cross-User / Cross-Time History Cache Pre-flight Lookup:
-  // Any already-analyzed MKT video_id, design_id, MKT URL, Douyin URL/short-link, or exact title
+  // Any already-analyzed MKT/Zeus video_id, design_id, URL, Douyin URL/short-link, or exact title
   // loads immediately in <0.1s without waking Chrome Extension or re-running AI.
   if (!demoMode && !state.selectedFile && query) {
     try {
@@ -1898,6 +2183,7 @@ async function runAnalyze({ demoMode = "" } = {}) {
         body: JSON.stringify({
           query,
           content_mode: state.contentMode || "auto",
+          asset_source: effectiveSource,
         }),
       });
       if (lookRes.ok) {
@@ -1919,33 +2205,38 @@ async function runAnalyze({ demoMode = "" } = {}) {
   const pastedUrl = !demoMode && !state.selectedFile ? extractFirstUrl(query) : null;
   const isDouyinUrl = Boolean(pastedUrl && isDouyinText(pastedUrl));
   const wantDouyin = Boolean(!demoMode && state.contentMode === "douyin_viral");
-  const isMktListUrl = Boolean(!isDouyinUrl && !wantDouyin && pastedUrl && /mkt\.example\.com\/file\/video_list/i.test(pastedUrl));
+  const isMktListUrl = Boolean(!isDouyinUrl && !wantDouyin && pastedUrl && /market\.shouyou\.xy\.com\/file\/video_list/i.test(pastedUrl));
   const isMktDirectUrl = Boolean(!isDouyinUrl && !wantDouyin && pastedUrl && isStrictMktUrl(pastedUrl) && !isMktListUrl);
-  const wantMktSearch = Boolean(
-    !demoMode && !isDouyinUrl && !wantDouyin && !state.selectedFile && (isMktListUrl || (!pastedUrl && isMktSearchQuery(query)))
+  const isZeusUrl = Boolean(!isDouyinUrl && !wantDouyin && pastedUrl && isStrictZeusUrl(pastedUrl));
+  const isZeusPref = hasZeusPrefix(query);
+  const wantExtSearch = Boolean(
+    !demoMode && !isDouyinUrl && !wantDouyin && !state.selectedFile && (isMktListUrl || isZeusPref || (!pastedUrl && isMktSearchQuery(query)))
   );
   const extConnected = Boolean(state.extReady || getExtVersion());
+  const extVer = getExtVersion();
+  const needsZeusExt = Boolean(isZeusUrl || isZeusPref || effectiveSource === "zeus");
+  const extSupportsZeus = !extVer || isVersionAtLeast(extVer, "1.2.6");
 
-  if ((isMktDirectUrl || wantMktSearch) && extConnected) {
+  if ((isMktDirectUrl || isZeusUrl || wantExtSearch) && extConnected && (!needsZeusExt || extSupportsZeus || !state.zeusHostLoggedIn)) {
     state.extReady = true;
-    const extVer = getExtVersion();
-    const supportsMktSearch = extVer && extVer >= "1.1.0";
+    const supportsV126 = !extVer || isVersionAtLeast(extVer, "1.2.6");
 
-    if (wantMktSearch && !supportsMktSearch) {
+    if (extVer && !supportsV126) {
       $("submitBtn").disabled = false;
       showJobError(
         null,
-        "当前 Chrome 伴侣扩展版本低于 v1.1.0，请打开 chrome://extensions 刷新「创意买量拉片工作台 · 浏览器伴侣」后重试。"
+        `当前 Chrome 伴侣扩展版本（v${extVer}）过旧，请点击顶栏「伴侣需升 v1.2.6」更新扩展并刷新本页后重试。`
       );
       return;
     }
 
+    const srcLabel = effectiveSource === "zeus" ? "宙斯后台" : effectiveSource === "mkt" ? "MKT 后台" : "MKT / 宙斯双后台";
     showProgressCard(
-      wantMktSearch
-        ? `正在通过 Chrome 伴侣检索 MKT 素材「${query.slice(0, 36)}」…`
-        : "正在通过 Chrome 伴侣共用登录态直拉 MKT 原片…",
+      wantExtSearch
+        ? `正在通过 Chrome 伴侣检索 ${srcLabel} 素材「${query.slice(0, 36)}」…`
+        : `正在通过 Chrome 伴侣共用登录态直拉 ${srcLabel} 原片…`,
       state.analysisMode === "codex_api"
-        ? `拉取原片后自动抽帧、音效检测并由 ${state.codexModel || "旗舰视觉引擎"} 完成结构拆解`
+        ? `拉取原片后自动抽帧、音效检测并由 ${state.codexModel || "Codex 视觉引擎"} 完成结构拆解`
         : "拉取原片后自动抽帧、声学检测并生成结构拆解报告",
       6
     );
@@ -1961,9 +2252,20 @@ async function runAnalyze({ demoMode = "" } = {}) {
     // Extension emits per-request XJ_PROGRESS updates until our own extRes.job.job_id is returned.
 
     try {
-      const extRes = wantMktSearch
-        ? await callExtensionMktSearchAndAnalyze(query, { query })
-        : await callExtensionFetchAndAnalyze(pastedUrl, { query });
+      if (effectiveSource === "mkt" || effectiveSource === "zeus") {
+        __extAuthPausedMap.delete(effectiveSource);
+      } else {
+        __extAuthPausedMap.clear();
+      }
+      const extFormFields = {
+        query,
+        content_mode: state.contentMode || "auto",
+        asset_source: effectiveSource,
+        reset_auth_circuit: "1",
+      };
+      const extRes = wantExtSearch
+        ? await callExtensionMktSearchAndAnalyze(query, extFormFields, effectiveSource)
+        : await callExtensionFetchAndAnalyze(pastedUrl, extFormFields, effectiveSource);
 
       if (navSeq !== __viewNavSeq) {
         $("submitBtn").disabled = false;
@@ -2018,6 +2320,10 @@ async function runAnalyze({ demoMode = "" } = {}) {
   const fd = new FormData();
   fd.append("query", query);
   fd.append("content_mode", state.contentMode || "auto");
+  fd.append("asset_source", effectiveSource);
+  const singleVis = getSingleAnalyzeVisibilityFields();
+  fd.append("visibility", singleVis.visibility);
+  if (singleVis.visible_teams) fd.append("visible_teams", singleVis.visible_teams);
   if (demoMode) fd.append("demo_mode", demoMode);
   if (state.selectedFile && !demoMode) fd.append("file", state.selectedFile);
 
@@ -2450,26 +2756,42 @@ function renderReport(record) {
   $("reportSection").classList.remove("hidden");
   syncReportBatchPresenterBar(record);
 
-  // Sync Star & Archive Category controls inside Single Report Header (Staging/Library enabled only)
+  // Sync Star, Archive Category & Visibility controls inside Single Report Header (strictly gated on can_edit!)
   const isRealRecForLib = Boolean(state.batchEnabled && record.id && record.source_label !== "拉片示范");
+  const canEditRec = Boolean(isRealRecForLib && record.can_edit !== false);
   const rStarBtn = $("reportStarBtn");
   const rStarTxt = $("reportStarText");
   const rCatSel = $("reportCategorySelect");
   if (rStarBtn && rStarTxt) {
-    rStarBtn.classList.toggle("hidden", !isRealRecForLib);
+    rStarBtn.classList.toggle("hidden", !canEditRec);
     const isSt = Boolean(record.starred);
     rStarBtn.classList.toggle("is-starred", isSt);
     rStarTxt.textContent = isSt ? "已标好素材" : "标为好素材";
   }
   if (rCatSel) {
-    rCatSel.classList.toggle("hidden", !isRealRecForLib);
-    if (isRealRecForLib) {
+    rCatSel.classList.toggle("hidden", !canEditRec);
+    if (canEditRec) {
       const cat = inferFallbackAssetCategory(record);
       record.archive_category = cat;
       if (Array.from(rCatSel.options).some((o) => o.value === cat)) {
         rCatSel.value = cat;
       }
     }
+  }
+  const rVisBadge = $("reportVisBadge");
+  const rVisBtn = $("reportVisSettingsBtn");
+  if (rVisBadge) {
+    if (isRealRecForLib) {
+      const rv = record.visibility || "public";
+      rVisBadge.textContent = record.visibility_label || (rv === "private" ? "仅自己可见" : rv === "team" ? "组内分享" : "全组公开");
+      rVisBadge.className = `vis-pill ${rv === "private" ? "is-private" : rv === "team" ? "is-team" : "is-public"}`;
+      rVisBadge.classList.remove("hidden");
+    } else {
+      rVisBadge.classList.add("hidden");
+    }
+  }
+  if (rVisBtn) {
+    rVisBtn.classList.toggle("hidden", !canEditRec);
   }
 
   const report = record.report || {};
@@ -2563,7 +2885,11 @@ function renderReport(record) {
   const reBtnText = $("reanalyzeBtnText");
   const swBtn = $("switchModeReanalyzeBtn");
   const swBtnText = $("switchModeBtnText");
-  const canReanalyze = Boolean(record.local_upload_name && state.analysisMode !== "gemini_web");
+  const canReanalyze = Boolean(
+    record.local_upload_name &&
+      state.analysisMode !== "gemini_web" &&
+      (record.can_edit !== false || record.visibility === "public")
+  );
   reBtn.classList.toggle("hidden", !canReanalyze);
   if (swBtn) {
     swBtn.classList.toggle("hidden", !canReanalyze);
@@ -2593,9 +2919,10 @@ function renderReport(record) {
       bindBadge.className = "tag tag-warn";
     }
 
+    const safeVidUrl = safeMediaPlayUrl(media.video_url);
     const mp4DownloadUrl = hasRealRecord
       ? `/api/records/${encodeURIComponent(record.id)}/download-mp4`
-      : media.video_url || "#";
+      : safeVidUrl || "#";
     const exportBtn = $("exportMp4Btn");
     const studioExportLink = $("studioExportMp4Link");
     if (hasMp4) {
@@ -2607,10 +2934,11 @@ function renderReport(record) {
       exportBtn.classList.add("hidden");
       studioExportLink.classList.add("hidden");
     }
+    const canEditGemini = Boolean(hasRealRecord && record.can_edit !== false);
     $("revealMp4Btn").classList.toggle("hidden", !(hasMp4 && hasRealRecord));
-    $("openImportGeminiBtn").classList.toggle("hidden", !hasRealRecord);
-    $("inlineImportGeminiBtn").classList.toggle("hidden", !hasRealRecord);
-    $("moreMenuWrap")?.classList.toggle("hidden", !(hasMp4 || hasRealRecord));
+    $("openImportGeminiBtn").classList.toggle("hidden", !canEditGemini);
+    $("inlineImportGeminiBtn").classList.toggle("hidden", !canEditGemini);
+    $("moreMenuWrap")?.classList.toggle("hidden", !(hasMp4 || canEditGemini));
   } else {
     hubCard.classList.add("hidden");
     $("studioExportMp4Link").classList.add("hidden");
@@ -2630,8 +2958,11 @@ function renderReport(record) {
     if (ingest.suggested_login_site === "mkt") {
       btns.push(`<button type="button" class="action-btn action-primary" id="noticeMktLoginBtn">主机登录 MKT 后台</button>`);
     }
-    if (ingest.suggested_login_site === "extension" && !state.extReady) {
-      btns.push(`<button type="button" class="action-btn action-primary" id="noticeInstallExt">配置 MKT 拉片</button>`);
+    if (ingest.suggested_login_site === "zeus") {
+      btns.push(`<button type="button" class="action-btn action-primary" id="noticeZeusLoginBtn">配置 / 登录宙斯后台</button>`);
+    }
+    if (ingest.suggested_login_site === "extension" && !isExtZeusReady()) {
+      btns.push(`<button type="button" class="action-btn action-primary" id="noticeInstallExt">升级双后台伴侣 v1.2.6</button>`);
     }
     if (ingest.suggested_login_site === "douyin") {
       btns.push(`<button type="button" class="action-btn action-primary" id="noticeDouyinLoginBtn">登录抖音保存会话</button>`);
@@ -2639,6 +2970,23 @@ function renderReport(record) {
     noticeEl.innerHTML = `<div style="flex:1;">${notices.map((n) => `<div>${esc(n)}</div>`).join("")}</div><div style="display:flex;gap:8px;">${btns.join("")}</div>`;
     noticeEl.classList.remove("hidden");
     if ($("noticeInstallExt")) $("noticeInstallExt").onclick = () => $("extModal").classList.remove("hidden");
+    if ($("noticeZeusLoginBtn")) {
+      $("noticeZeusLoginBtn").onclick = async () => {
+        if (location.hostname !== "127.0.0.1" && location.hostname !== "localhost") {
+          $("extModal")?.classList.remove("hidden");
+          return;
+        }
+        try {
+          const r = await fetch("/api/zeus/login", { method: "POST" });
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.detail || "无法打开宙斯登录窗");
+          showToast(d.message || "已弹出宙斯登录窗，完成登录后即可免插件拉片");
+          setTimeout(loadMeta, 5000);
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+    }
     if ($("noticeMktLoginBtn")) {
       $("noticeMktLoginBtn").onclick = async () => {
         if (location.hostname !== "127.0.0.1" && location.hostname !== "localhost") {
@@ -2649,7 +2997,7 @@ function renderReport(record) {
           const r = await fetch("/api/mkt/login", { method: "POST" });
           const d = await r.json();
           if (!r.ok) throw new Error(d.detail || "启动登录窗口失败");
-          showToast(d.message || "已在主机弹出 MKT 登录窗口，完成 企业 SSO 登录后全组即可免插件拉片");
+          showToast(d.message || "已在主机弹出 MKT 登录窗口，完成 OA 登录后全组即可免插件拉片");
         } catch (err) {
           showToast("MKT 登录启动失败：" + err.message);
         }
@@ -2689,10 +3037,11 @@ function renderReport(record) {
     const slotEl = $("videoDockSlot");
     const pinBtn = $("pinFloatingBtn");
     const imgEl = $("imagePreview");
-    if (media.media_type === "video" && media.video_url) {
+    const safePlaySrc = safeMediaPlayUrl(media.video_url);
+    if (media.media_type === "video" && safePlaySrc) {
       pipState.hasVideo = true;
       pipState.pendingSeekTs = null;
-      videoEl.src = media.video_url;
+      videoEl.src = safePlaySrc;
       slotEl.classList.remove("hidden");
       pinBtn.classList.remove("hidden");
       imgEl.classList.add("hidden");
@@ -3330,12 +3679,16 @@ function syncCodexManualVisibility() {
 }
 
 async function openSettingsModal() {
-  if (location.hostname !== "127.0.0.1" && location.hostname !== "localhost") {
-    showToast("引擎与 API 密钥已由公司主机统一配置并锁定，组员无需设置可直接诊断");
+  if (!state.isAdmin) {
+    showToast("引擎与 API 密钥仅限管理员配置，组员无需设置可直接诊断");
     return;
   }
   try {
     const res = await fetch("/api/settings");
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      throw new Error(e.detail || "无权限读取设置");
+    }
     const cfg = await res.json();
     const mode = cfg.analysis_mode || "gemini_api";
     if ($("modeSmartDualRadio")) $("modeSmartDualRadio").checked = mode === "smart_dual";
@@ -3352,17 +3705,27 @@ async function openSettingsModal() {
       $("geminiApiKeyInput").value = "";
       $("geminiApiKeyInput").placeholder = cfg.gemini_has_key
         ? `已保存密钥 ${cfg.gemini_masked_key || ""}（留空保持不变）`
-        : "粘贴 Google AI Studio API 密钥";
+        : "粘贴 Google AI Studio 密钥（AQ. 或 AIza 开头）";
+    }
+    if ($("geminiApiKeysInput")) {
+      $("geminiApiKeysInput").value = "";
+      const extraCnt = Math.max(0, Number(cfg.gemini_key_pool_count || 0) - 1);
+      $("geminiApiKeysInput").placeholder = extraCnt > 0
+        ? `当前密钥池共 ${cfg.gemini_key_pool_count} 个 Key（含 ${extraCnt} 个备用，留空不修改，填 __CLEAR__ 清空备用）`
+        : "每行粘贴 1 个备用 Key，40 人高峰并发将自动轮询防 429 限流";
     }
     const gemBanner = $("geminiAutoStatusBanner");
     if (gemBanner) {
       const proxyNote = cfg.gemini_detected_proxy
         ? `已自动识别代理 <code>${esc(cfg.gemini_detected_proxy)}</code>`
         : "直连模式";
+      const poolNote = Number(cfg.gemini_key_pool_count || 0) > 1
+        ? ` · 密钥池 <strong>${cfg.gemini_key_pool_count} 个 Key 轮询</strong>`
+        : "";
       if (cfg.gemini_has_key) {
-        gemBanner.innerHTML = `<strong>已就绪：</strong>密钥 <code>${esc(cfg.gemini_masked_key)}</code> · 模型 <code>${esc(cfg.gemini_model || "gemini-3-flash-preview")}</code> · ${proxyNote}<div class="muted-small" style="margin-top:3px;">整支 MP4 原片（动态画面 + 原声音效 + 口播）直传分析，分析完成后自动清理云端临时文件。</div>`;
+        gemBanner.innerHTML = `<strong>已就绪：</strong>密钥 <code>${esc(cfg.gemini_masked_key)}</code>${poolNote} · 模型 <code>${esc(cfg.gemini_model || "gemini-3-flash-preview")}</code> · ${proxyNote}<div class="muted-small" style="margin-top:3px;">整支 MP4 原片（动态画面 + 原声音效 + 口播）直传分析，分析完成后自动清理云端临时文件。</div>`;
       } else {
-        gemBanner.innerHTML = `<strong>尚未填写密钥：</strong>请在下方粘贴从 Google AI Studio 创建的 API 密钥 · ${proxyNote}`;
+        gemBanner.innerHTML = `<strong>尚未填写密钥：</strong>请在下方粘贴从 Google AI Studio 创建的免费密钥（支持 <code>AQ.</code> 或 <code>AIza</code> 格式）· ${proxyNote}`;
       }
     }
     $("geminiTestResult")?.classList.add("hidden");
@@ -3552,9 +3915,11 @@ async function saveSettings() {
   const modeRadio = document.querySelector('input[name="analysisModeRadio"]:checked');
   const analysisMode = modeRadio ? modeRadio.value : "gemini_api";
   const codexUseLocal = $("codexUseLocalInput").checked;
+  const rawExtraKeys = $("geminiApiKeysInput")?.value.trim();
   const payload = {
     analysis_mode: analysisMode,
     gemini_api_key: $("geminiApiKeyInput")?.value.trim() || "",
+    ...(rawExtraKeys ? { gemini_api_keys: rawExtraKeys } : {}),
     gemini_model: $("geminiModelInput")?.value.trim() || "gemini-3-flash-preview",
     gemini_proxy: $("geminiProxyInput")?.value.trim() || "",
     codex_use_local: codexUseLocal,
@@ -3602,15 +3967,21 @@ let __historyReqSeq = 0;
 let __historySearchTimer = null;
 
 async function openHistoryDrawer(q = "") {
+  if (!state.currentUser) {
+    showAuthGateModal("login");
+    return;
+  }
   $("historyDrawer").classList.remove("hidden");
   const reqSeq = ++__historyReqSeq;
-  const res = await fetch(`/api/history?q=${encodeURIComponent(q)}`);
+  const scope = state.historyScope || "all";
+  const res = await fetch(`/api/history?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}`);
   if (reqSeq !== __historyReqSeq) return;
+  if (!res.ok) return;
   const data = await res.json();
   if (reqSeq !== __historyReqSeq) return;
   const list = $("historyList");
   if (!data.items || !data.items.length) {
-    list.innerHTML = `<div class="muted-small" style="padding:20px;text-align:center;">暂无诊断记录</div>`;
+    list.innerHTML = `<div class="muted-small" style="padding:20px;text-align:center;">当前范围下暂无诊断记录</div>`;
     return;
   }
   list.innerHTML = data.items
@@ -3632,6 +4003,9 @@ async function openHistoryDrawer(q = "") {
           : item.analysis_source === "remote_ollama"
           ? "Ollama"
           : "拉片";
+      const visCls = item.visibility === "private" ? "is-private" : item.visibility === "team" ? "is-team" : "is-public";
+      const visLbl = item.visibility_label || "全组公开";
+      const ownerTag = item.owner_name ? ` · ${item.owner_name}` : "";
       return `
     <div class="history-item" data-id="${esc(item.id)}">
       ${
@@ -3642,13 +4016,16 @@ async function openHistoryDrawer(q = "") {
       <div class="history-body">
         <div class="history-badge-row">
           <span class="history-mini-badge ${isBrandBadge ? "badge-brand" : "badge-local"}">${badgeLabel}</span>
+          <span class="vis-pill ${visCls}">${esc(visLbl)}</span>
           <span class="history-title">${esc(item.title)}</span>
         </div>
-        <div class="history-sub mono-num">ID: ${esc(matStr)}${esc(desStr)} · ${esc(item.flow_preview || item.created_at)}</div>
+        <div class="history-sub mono-num">ID: ${esc(matStr)}${esc(desStr)}${esc(ownerTag)} · ${esc(item.flow_preview || item.created_at)}</div>
       </div>
-      <button type="button" class="history-del-btn" data-del-id="${esc(item.id)}" title="删除该条历史记录" aria-label="删除该条历史记录">
-        ${svgIcon("trash", 14)}
-      </button>
+      ${
+        item.can_edit
+          ? `<button type="button" class="history-del-btn" data-del-id="${esc(item.id)}" title="删除该条历史记录" aria-label="删除该条历史记录">${svgIcon("trash", 14)}</button>`
+          : ""
+      }
     </div>`;
     })
     .join("");
@@ -3726,7 +4103,74 @@ async function openHistoryDrawer(q = "") {
  * Batch Collections / Sharing Meeting Mode & Trend Insights
  * ============================================================ */
 const __watchedBatchIds = new Set();
+const __initiatedBatchIds = new Set();
 const __notifiedBatchKeys = new Set();
+
+function getInitiatedBatchesStorageKey(userId = state.currentUser?.id) {
+  const uid = String(userId || "").trim();
+  return uid ? `xj_initiated_batches:${uid}` : "";
+}
+
+function persistInitiatedBatchIds() {
+  const key = getInitiatedBatchesStorageKey();
+  if (!key) return;
+  try {
+    const arr = Array.from(__initiatedBatchIds).slice(-30);
+    if (arr.length) sessionStorage.setItem(key, JSON.stringify(arr));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // ignore storage failure
+  }
+}
+
+function hydrateInitiatedBatchIdsForCurrentUser() {
+  __initiatedBatchIds.clear();
+  const key = getInitiatedBatchesStorageKey();
+  if (!key) return;
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      parsed.forEach((id) => {
+        const s = String(id || "").trim();
+        if (s) __initiatedBatchIds.add(s);
+      });
+    }
+  } catch {
+    // ignore storage failure
+  }
+}
+
+function markBatchInitiatedInThisTab(batchId) {
+  const id = String(batchId || "").trim();
+  if (!id) return;
+  __initiatedBatchIds.add(id);
+  persistInitiatedBatchIds();
+}
+
+function unmarkBatchInitiatedInThisTab(batchId) {
+  const id = String(batchId || "").trim();
+  if (!id) return;
+  __initiatedBatchIds.delete(id);
+  persistInitiatedBatchIds();
+}
+
+function clearInitiatedBatchIdsInThisTab() {
+  const key = getInitiatedBatchesStorageKey();
+  __initiatedBatchIds.clear();
+  try {
+    if (key) sessionStorage.removeItem(key);
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith("xj_initiated_batches:")) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore storage failure
+  }
+}
 const __extFetchingItemKeys = new Set();
 const __extGlobalQueue = [];
 let __extActiveWorkers = 0;
@@ -3848,35 +4292,128 @@ function notifyBatchCompleted(batch) {
   }
 }
 
+const __extAuthPausedMap = new Map(); // platform ("mkt" | "zeus") -> { ts, msg }
+const EXT_AUTH_PAUSE_TTL_MS = 90000;
+
+function isExtPlatformAuthPaused(platform) {
+  const key = platform === "zeus" ? "zeus" : "mkt";
+  const rec = __extAuthPausedMap.get(key);
+  if (!rec) return false;
+  if (Date.now() - rec.ts > EXT_AUTH_PAUSE_TTL_MS) {
+    __extAuthPausedMap.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function detectExtAuthPlatform(extRes, fallbackSource = "mkt") {
+  if (!extRes || extRes.ok) return "";
+  const explicitPlat = String(extRes.authPlatform || "").trim().toLowerCase();
+  const msg = String(extRes.error || "");
+  const isAuthErr =
+    Boolean(extRes.authRequired) ||
+    /还没登录|未登录|登录态已过期|登录已失效|完成登录|请先在 Chrome 打开.*(?:zeus|market|shouyou)|\/welcome|\/sso/i.test(msg);
+  if (!isAuthErr) return "";
+  if (explicitPlat === "zeus" || explicitPlat === "mkt") return explicitPlat;
+  if (/宙斯|zeus\.corp/i.test(msg)) return "zeus";
+  if (/MKT|shouyou\.xy/i.test(msg)) return "mkt";
+  return fallbackSource === "zeus" ? "zeus" : "mkt";
+}
+
+async function abortQueuedExtTasksForPlatform(platform, pausedErrMsg) {
+  const toAbort = [];
+  const keep = [];
+  for (const t of __extGlobalQueue) {
+    const q = String(t.item?.raw_query || "").trim();
+    const eff = resolveEffectiveAssetSource(q, t.item?.asset_source || t.assetSource || "auto");
+    const tPlat = eff === "zeus" ? "zeus" : "mkt";
+    if (tPlat === platform) toAbort.push(t);
+    else keep.push(t);
+  }
+  __extGlobalQueue.length = 0;
+  keep.forEach((t) => __extGlobalQueue.push(t));
+  if (!toAbort.length) return 0;
+
+  // Mark remaining queued items failed without calling the Chrome extension (prevents multi-tab storm)
+  const chunkSize = 6;
+  for (let i = 0; i < toAbort.length; i += chunkSize) {
+    const slice = toAbort.slice(i, i + chunkSize);
+    await Promise.all(
+      slice.map(async (t) => {
+        try {
+          await fetch(`/api/batches/${encodeURIComponent(t.batchId)}/items/${encodeURIComponent(t.item.item_id)}/bind`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: "failed", error: pausedErrMsg }),
+          });
+        } catch {
+          // ignore
+        } finally {
+          __extFetchingItemKeys.delete(t.lockKey);
+        }
+      })
+    );
+  }
+  return toAbort.length;
+}
+
 async function drainExtGlobalQueue() {
   while (__extActiveWorkers < MAX_EXT_PARALLEL && __extGlobalQueue.length > 0) {
     const task = __extGlobalQueue.shift();
     if (!task) break;
     __extActiveWorkers++;
     (async () => {
-      const { lockKey, batchId, contentMode, item: it } = task;
+      const { lockKey, batchId, contentMode, assetSource, item: it } = task;
       try {
+        const q = String(it.raw_query || "").trim();
+        const effectiveSource = resolveEffectiveAssetSource(q, it.asset_source || assetSource || "auto");
+        const taskPlatform = effectiveSource === "zeus" ? "zeus" : "mkt";
+        const srcTag = effectiveSource === "zeus" ? "宙斯" : effectiveSource === "mkt" ? "MKT" : "双后台";
+
+        // Circuit breaker: if this platform just failed auth, fail fast without invoking extension
+        if (isExtPlatformAuthPaused(taskPlatform)) {
+          await fetch(`/api/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.item_id)}/bind`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              status: "failed",
+              error: `${srcTag}登录态已失效，已自动暂停批量拉片（避免反复弹出登录页）；请先完成登录后点「重试未成功」`,
+            }),
+          });
+          return;
+        }
+
         await fetch(`/api/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.item_id)}/bind`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "processing", stage: "MKT 伴侣正在拉取原片并上传并发队列…" }),
+          body: JSON.stringify({ status: "processing", stage: `伴侣正在从${srcTag}拉取原片并上传并发队列…` }),
         });
 
-        const q = String(it.raw_query || "").trim();
         const pastedUrl = extractFirstUrl(q);
-        const isMktListUrl = Boolean(pastedUrl && /mkt\.example\.com\/file\/video_list/i.test(pastedUrl));
+        const isMktListUrl = Boolean(pastedUrl && /market\.shouyou\.xy\.com\/file\/video_list/i.test(pastedUrl));
         const isMktDirectUrl = Boolean(pastedUrl && isStrictMktUrl(pastedUrl) && !isMktListUrl);
+        const isZeusDirectUrl = Boolean(pastedUrl && isStrictZeusUrl(pastedUrl));
         const formFields = {
           query: q,
           content_mode: contentMode || "auto",
+          asset_source: effectiveSource,
           batch_id: batchId,
           batch_item_id: it.item_id,
         };
-        const extRes = isMktDirectUrl
-          ? await callExtensionFetchAndAnalyze(pastedUrl, formFields)
-          : await callExtensionMktSearchAndAnalyze(q, formFields);
+        const extRes = isMktDirectUrl || isZeusDirectUrl
+          ? await callExtensionFetchAndAnalyze(pastedUrl, formFields, effectiveSource)
+          : await callExtensionMktSearchAndAnalyze(q, formFields, effectiveSource);
+
+        const resolvedPlatRaw = String((extRes && extRes.resolvedPlatform) || "").trim().toLowerCase();
+        const clearPausedPlat =
+          resolvedPlatRaw === "mkt" || resolvedPlatRaw === "zeus"
+            ? resolvedPlatRaw
+            : effectiveSource === "mkt" || effectiveSource === "zeus"
+            ? effectiveSource
+            : "";
 
         if (extRes && extRes.ok && extRes.job && extRes.job.cached_hit && extRes.job.record) {
+          if (clearPausedPlat) __extAuthPausedMap.delete(clearPausedPlat);
           await fetch(`/api/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.item_id)}/bind`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -3887,16 +4424,18 @@ async function drainExtGlobalQueue() {
             }),
           });
         } else if (extRes && extRes.ok && extRes.job && extRes.job.job_id) {
+          if (clearPausedPlat) __extAuthPausedMap.delete(clearPausedPlat);
           await fetch(`/api/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.item_id)}/bind`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               job_id: extRes.job.job_id,
               status: "queued",
-              stage: "原片已传至公司主机，4 路并发队列处理中…",
+              stage: `原片已传至公司主机，${state.maxWorkers || 6} 路公平并发队列处理中…`,
             }),
           });
         } else if (extRes && extRes.ok && extRes.record) {
+          if (clearPausedPlat) __extAuthPausedMap.delete(clearPausedPlat);
           await fetch(`/api/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.item_id)}/bind`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -3906,14 +4445,37 @@ async function drainExtGlobalQueue() {
             }),
           });
         } else {
+          const authPlat = detectExtAuthPlatform(extRes, taskPlatform);
+          const errMsg = (extRes && extRes.error) || `${srcTag} 伴侣拉片失败`;
+          let alreadyPaused = false;
+          let platLabel = "";
+          let pauseMsg = "";
+          if (authPlat) {
+            // Set circuit breaker synchronously BEFORE awaiting /bind to close the pre-await concurrency race!
+            alreadyPaused = isExtPlatformAuthPaused(authPlat);
+            platLabel = authPlat === "zeus" ? "宙斯后台" : "MKT 后台";
+            pauseMsg = `${platLabel}登录已失效，已自动暂停批量拉片（避免反复弹出登录页）；请先完成登录后点「重试未成功」`;
+            __extAuthPausedMap.set(authPlat, { ts: Date.now(), msg: pauseMsg });
+          }
           await fetch(`/api/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(it.item_id)}/bind`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               status: "failed",
-              error: (extRes && extRes.error) || "MKT 伴侣拉片失败",
+              error: errMsg,
             }),
           });
+          if (authPlat) {
+            const abortedCnt = await abortQueuedExtTasksForPlatform(authPlat, pauseMsg);
+            if (!alreadyPaused) {
+              showToast(
+                abortedCnt > 0
+                  ? `检测到 ${platLabel} 未登录，已自动暂停剩余 ${abortedCnt} 条拉片（仅保留 1 个登录页）。完成登录后点「重试未成功」一键续跑！`
+                  : `检测到 ${platLabel} 未登录，请完成登录后点「重试未成功」续跑。`
+              );
+            }
+            refreshWatchedBatchesOnce();
+          }
         }
       } catch (err) {
         try {
@@ -3939,12 +4501,25 @@ async function drainExtGlobalQueue() {
 }
 
 async function pumpBatchExtensionItems(batch) {
-  if (!batch || !Array.isArray(batch.items)) return;
+  if (!batch || !batch.can_edit || !Array.isArray(batch.items)) return;
+  if (!__initiatedBatchIds.has(batch.id)) return;
   const extConnected = Boolean(state.extReady || getExtVersion());
+  const extSupportsZeus = isExtZeusReady();
   const pendingItems = batch.items.filter((it) => it.status === "pending_ext");
   if (!pendingItems.length || !extConnected) return;
 
+  const pausedItems = [];
   for (const it of pendingItems) {
+    const itemSrc = normalizeAssetSource(it.asset_source || batch.asset_source || "auto");
+    const itemPlat = itemSrc === "zeus" ? "zeus" : "mkt";
+    if (isExtPlatformAuthPaused(itemPlat)) {
+      pausedItems.push({ it, itemPlat });
+      continue;
+    }
+    if (!extSupportsZeus) {
+      showToast("当前 Chrome 伴侣低于 v1.2.6，请点顶栏「伴侣需升 v1.2.6」更新扩展并刷新页面后重试");
+      continue;
+    }
     const lockKey = `${batch.id}:${it.item_id}`;
     if (__extFetchingItemKeys.has(lockKey)) continue;
     __extFetchingItemKeys.add(lockKey);
@@ -3952,8 +4527,24 @@ async function pumpBatchExtensionItems(batch) {
       lockKey,
       batchId: batch.id,
       contentMode: batch.content_mode || "auto",
+      assetSource: itemSrc,
       item: it,
     });
+  }
+  if (pausedItems.length) {
+    Promise.all(
+      pausedItems.map(({ it, itemPlat }) => {
+        const platLabel = itemPlat === "zeus" ? "宙斯后台" : "MKT 后台";
+        return fetch(`/api/batches/${encodeURIComponent(batch.id)}/items/${encodeURIComponent(it.item_id)}/bind`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            status: "failed",
+            error: `${platLabel}登录已失效，已自动暂停批量拉片（避免反复弹出登录页）；请先完成登录后点「重试未成功」`,
+          }),
+        }).catch(() => {});
+      })
+    ).then(() => refreshWatchedBatchesOnce());
   }
   drainExtGlobalQueue();
 }
@@ -4026,7 +4617,9 @@ async function refreshWatchedBatchesOnce() {
             state.currentBatch?.id === curId
           ) {
             renderBatchView(dd.batch, { fromPoll: true });
-            if (dd.batch.pending_ext_count > 0) pumpBatchExtensionItems(dd.batch);
+            if (dd.batch.can_edit && dd.batch.pending_ext_count > 0 && __initiatedBatchIds.has(dd.batch.id)) {
+              pumpBatchExtensionItems(dd.batch);
+            }
           }
         }
       }
@@ -4044,7 +4637,7 @@ async function refreshWatchedBatchesOnce() {
 async function promptRenameBatch(batchId, currentName = "") {
   if (!batchId) return null;
   const nextName = window.prompt(
-    "请输入新的合集名称（标准格式：产品-月份渠道用途-姓名，最多 80 字，如：仙侠示例-11月抖小月度素材复盘-负责人A）",
+    "请输入新的合集名称（标准格式：产品-月份渠道用途-姓名，最多 80 字，如：仙侠Demo-11月抖小月度素材复盘-示例负责人）",
     currentName || ""
   );
   if (!nextName || !nextName.trim() || nextName.trim() === (currentName || "").trim()) return null;
@@ -4085,12 +4678,13 @@ async function loadHomeBatches() {
   const sec = $("homeBatchesSection");
   const grid = $("homeBatchesGrid");
   if (!sec || !grid) return;
-  if (!state.batchEnabled) {
+  if (!state.batchEnabled || !state.currentUser) {
     sec.classList.add("hidden");
     return;
   }
   try {
-    const res = await fetch("/api/batches");
+    const scope = state.homeBatchScope || "all";
+    const res = await fetch(`/api/batches?scope=${encodeURIComponent(scope)}`);
     if (!res.ok) return;
     const data = await res.json();
     const list = data.items || [];
@@ -4105,9 +4699,17 @@ async function loadHomeBatches() {
     }
 
     if (!list.length) {
-      sec.classList.add("hidden");
+      if (scope === "all") {
+        sec.classList.add("hidden");
+        return;
+      }
+      grid.innerHTML = `<div class="muted-small" style="grid-column:1/-1;padding:18px;text-align:center;border:1px dashed var(--border);border-radius:var(--radius-card);">当前筛选范围下暂无复盘合集，可切换标签或点击右上角「+ 新建批量合集」。</div>`;
+      sec.classList.remove("hidden");
       return;
     }
+
+    const homeBatchById = new Map();
+    list.slice(0, 6).forEach((b) => homeBatchById.set(b.id, b));
 
     grid.innerHTML = list
       .slice(0, 6)
@@ -4126,6 +4728,14 @@ async function loadHomeBatches() {
             : b.overall_status === "completed"
             ? `${b.completed_count}/${b.total_count} 已完成`
             : `${b.completed_count}/${b.total_count} (异常 ${b.failed_count})`;
+        const visCls = b.visibility === "private" ? "is-private" : b.visibility === "team" ? "is-team" : "is-public";
+        const visLbl = b.visibility_label || "全组公开";
+        const visBadgeHtml = b.can_edit
+          ? `<button type="button" class="vis-pill ${visCls} is-editable" data-vis-batch-id="${esc(b.id)}" title="点击修改可见权限（仅自己 / 组内分享 / 全组公开）"><span>${esc(visLbl)}</span><svg class="vis-pill-caret" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg></button>`
+          : `<span class="vis-pill ${visCls}">${esc(visLbl)}</span>`;
+        const ownerTxt = b.owner_name
+          ? `${b.owner_name}${b.owner_team_label ? " · " + b.owner_team_label : ""}`
+          : "";
         const thumbs = (b.thumbs || []).slice(0, 4);
         const thumbCells = [];
         for (let i = 0; i < 4; i++) {
@@ -4136,11 +4746,21 @@ async function loadHomeBatches() {
         return `
         <div class="batch-home-card" data-batch-id="${esc(b.id)}" role="button" tabindex="0">
           <div class="batch-home-top">
-            <div class="batch-home-name-wrap">
-              <span class="batch-home-name" title="${esc(b.name)}">${esc(b.name)}</span>
-              <button type="button" class="batch-card-rename-btn" data-rename-batch-id="${esc(b.id)}" data-rename-batch-name="${esc(b.name)}" title="重命名该复盘合集">重命名</button>
+            <div class="batch-home-name" title="${esc(b.name)}">${esc(b.name)}</div>
+            <div class="batch-home-status-row">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                ${visBadgeHtml}
+                <span class="tag ${statusCls} mono-num">${esc(statusTxt)}</span>
+              </div>
+              ${
+                b.can_edit
+                  ? `<div class="batch-card-inline-btns">
+                      <button type="button" class="batch-card-rename-btn" data-vis-batch-id="${esc(b.id)}" title="修改可见范围（仅自己 / 组内分享 / 全组公开）">改权限</button>
+                      <button type="button" class="batch-card-rename-btn" data-rename-batch-id="${esc(b.id)}" data-rename-batch-name="${esc(b.name)}" title="重命名该复盘合集">重命名</button>
+                    </div>`
+                  : ""
+              }
             </div>
-            <span class="tag ${statusCls} mono-num">${esc(statusTxt)}</span>
           </div>
           <div class="batch-home-thumbs">${thumbCells.join("")}</div>
           ${
@@ -4149,7 +4769,7 @@ async function loadHomeBatches() {
               : `<div class="muted-small">${b.trend_status === "generating" ? "正在生成本批趋势洞察…" : "点击进入分享会合集与趋势洞察"}</div>`
           }
           <div class="batch-home-meta mono-num">
-            <span>缓存直调 ${b.cached_count} 条</span>
+            <span>${esc(ownerTxt || `缓存直调 ${b.cached_count} 条`)}</span>
             <span>${esc(dateStr)}</span>
           </div>
         </div>`;
@@ -4168,6 +4788,13 @@ async function loadHomeBatches() {
           e.preventDefault();
           open();
         }
+      });
+    });
+    grid.querySelectorAll("[data-vis-batch-id]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const target = homeBatchById.get(btn.dataset.visBatchId);
+        if (target) openVisibilityModal("batch", target);
       });
     });
     grid.querySelectorAll("[data-rename-batch-id]").forEach((btn) => {
@@ -4232,6 +4859,12 @@ async function openBatchesDrawer() {
 let __precheckTimer = null;
 let __precheckSeq = 0;
 
+function appendBatchNeedsManualSource() {
+  if (!state.batchModalTargetId) return false;
+  const curSrc = normalizeAssetSource(state.currentBatch?.asset_source || "auto");
+  return curSrc !== "mkt" && curSrc !== "zeus";
+}
+
 async function runBatchPrecheckPreview() {
   const raw = ($("batchRawTextarea")?.value || "").trim();
   const wrap = $("batchPrecheckWrap");
@@ -4244,17 +4877,40 @@ async function runBatchPrecheckPreview() {
     wrap?.classList.add("hidden");
     return;
   }
+  const needAppendSrc = appendBatchNeedsManualSource();
+  if (!state.batchModalTargetId || needAppendSrc) {
+    const pickedSrc = ($("batchSourceSelect")?.value || "").trim().toLowerCase();
+    const pickedMode = ($("batchModeSelect")?.value || "").trim().toLowerCase();
+    const missingReq = [];
+    if (pickedSrc !== "mkt" && pickedSrc !== "zeus") missingReq.push("素材后台来源（MKT / 宙斯）");
+    if (!state.batchModalTargetId && !["auto", "buying_ad", "douyin_viral"].includes(pickedMode)) {
+      missingReq.push("拆解模式（三选一）");
+    }
+    if (missingReq.length) {
+      if (wrap && sumEl && chipsEl) {
+        sumEl.textContent = `已识别 ${parsed.length} 条 · 请先在上方手动选择必选项：${missingReq.join("、")}，选完后立即精准匹配历史库`;
+        chipsEl.innerHTML = "";
+        wrap.classList.remove("hidden");
+      }
+      return;
+    }
+  }
   const reqSeq = ++__precheckSeq;
   try {
     const mode = state.batchModalTargetId
       ? state.currentBatch?.content_mode || "auto"
-      : $("batchModeSelect")?.value || "auto";
+      : ($("batchModeSelect")?.value || "").trim();
+    const assetSource =
+      state.batchModalTargetId && !needAppendSrc
+        ? normalizeAssetSource(state.currentBatch?.asset_source || "auto")
+        : normalizeAssetSource($("batchSourceSelect")?.value || "");
     const r = await fetch("/api/batches/precheck", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         raw_inputs: raw,
         content_mode: mode,
+        asset_source: assetSource,
         batch_id: state.batchModalTargetId || "",
       }),
     });
@@ -4281,10 +4937,16 @@ async function runBatchPrecheckPreview() {
       .join("");
     wrap.classList.remove("hidden");
     const extConnected = Boolean(state.extReady || getExtVersion());
-    const hasNewMkt = (d.items || []).some(
+    const hasNewBackend = (d.items || []).some(
       (it) => it.state === "new" && !isDouyinText(it.raw_query || "")
     );
-    $("batchModalExtWarn")?.classList.toggle("hidden", !(hasNewMkt && !extConnected && !state.mktHostLoggedIn));
+    const hostReadyForSrc =
+      assetSource === "zeus"
+        ? state.zeusHostLoggedIn
+        : assetSource === "mkt"
+        ? state.mktHostLoggedIn
+        : state.mktHostLoggedIn || state.zeusHostLoggedIn;
+    $("batchModalExtWarn")?.classList.toggle("hidden", !(hasNewBackend && !extConnected && !hostReadyForSrc));
   } catch {
     // non-fatal preview error
   }
@@ -4301,7 +4963,110 @@ function closeBatchCreateModal() {
   clearTimeout(__precheckTimer);
   __precheckTimer = null;
   __precheckSeq++;
+  closeBatchProdMenu();
   $("batchCreateModal")?.classList.add("hidden");
+}
+
+let __prodComboActiveIdx = -1;
+
+function mergeProductOptions(list) {
+  const base = ["仙侠Demo", "武侠Demo"];
+  const seen = new Set(base);
+  const out = [...base];
+  for (const item of Array.isArray(list) ? list : []) {
+    const clean = cleanBatchNameSegment(item).slice(0, 20).trim();
+    if (!clean || clean === "示例旧版" || clean === "示例旧版" || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  state.productOptions = out;
+  return out;
+}
+
+async function refreshProductOptions() {
+  if (!state.currentUser) return state.productOptions;
+  try {
+    const r = await fetch("/api/products");
+    if (r.ok) {
+      const data = await r.json();
+      if (Array.isArray(data.products) && data.products.length) {
+        mergeProductOptions(data.products);
+        const menu = $("batchProdMenu");
+        if (menu && !menu.classList.contains("hidden")) {
+          renderBatchProdMenu(false);
+        }
+      }
+    }
+  } catch {
+    // ignore transient network error
+  }
+  return state.productOptions;
+}
+
+function closeBatchProdMenu() {
+  const menu = $("batchProdMenu");
+  const inp = $("batchProdInput");
+  if (menu) menu.classList.add("hidden");
+  if (inp) inp.setAttribute("aria-expanded", "false");
+  __prodComboActiveIdx = -1;
+}
+
+function selectBatchProdOption(val) {
+  const inp = $("batchProdInput");
+  if (!inp) return;
+  inp.value = cleanBatchNameSegment(val).slice(0, 20);
+  inp.classList.remove("is-invalid");
+  closeBatchProdMenu();
+  syncStructuredBatchName();
+}
+
+function renderBatchProdMenu(forceShowAll = false) {
+  const menu = $("batchProdMenu");
+  const inp = $("batchProdInput");
+  if (!menu || !inp) return;
+  const rawVal = cleanBatchNameSegment(inp.value).slice(0, 20);
+  const q = rawVal.toLowerCase();
+  const options = Array.isArray(state.productOptions) && state.productOptions.length
+    ? state.productOptions
+    : ["仙侠Demo", "武侠Demo"];
+  const exactExists = options.some((p) => p.toLowerCase() === q);
+  const filtered = forceShowAll || !q || exactExists
+    ? options
+    : options.filter((p) => p.toLowerCase().includes(q));
+
+  const rows = [];
+  filtered.forEach((p, idx) => {
+    const isSel = rawVal && p === rawVal;
+    const tag = idx < 2 && (p === "仙侠Demo" || p === "武侠Demo") ? "常用" : "团队已添加";
+    rows.push(
+      `<button type="button" class="prod-combo-item${isSel ? " is-selected" : ""}" role="option" data-prod-val="${esc(p)}" aria-selected="${isSel ? "true" : "false"}">` +
+        `<span>${esc(p)}</span>` +
+        `<span class="prod-combo-item-tag">${esc(tag)}</span>` +
+      `</button>`
+    );
+  });
+  if (rawVal && !exactExists) {
+    rows.push(
+      `<button type="button" class="prod-combo-item prod-combo-new" role="option" data-prod-val="${esc(rawVal)}">` +
+        `<span>+ 使用新产品「${esc(rawVal)}」</span>` +
+        `<span class="prod-combo-item-tag">提交后自动保存</span>` +
+      `</button>`
+    );
+  }
+  rows.push(
+    `<div class="prod-combo-hint">可直接点击选择，或输入任意新游戏名（提交后自动沉淀给全组复用）</div>`
+  );
+  menu.innerHTML = rows.join("");
+  __prodComboActiveIdx = -1;
+}
+
+function openBatchProdMenu(forceShowAll = false) {
+  const menu = $("batchProdMenu");
+  const inp = $("batchProdInput");
+  if (!menu || !inp) return;
+  renderBatchProdMenu(forceShowAll);
+  menu.classList.remove("hidden");
+  inp.setAttribute("aria-expanded", "true");
 }
 
 function populateBatchScopePresets() {
@@ -4342,13 +5107,14 @@ function syncStructuredBatchName() {
       if (!scope) missing.push("月份渠道用途");
       if (!owner) missing.push("负责人姓名");
       preview.textContent = `待补全：${missing.join("、")}`;
-      preview.title = "填齐 3 项后自动生成标准归档命名，例如：仙侠示例-11月抖小月度素材复盘-负责人A";
+      preview.title = "填齐 3 项后自动生成标准归档命名，例如：仙侠Demo-11月抖小月度素材复盘-示例负责人";
       preview.classList.add("is-incomplete");
       preview.classList.remove("is-ready");
     }
   }
 
   // Auto-align archive category from scope text unless user manually picked one
+  // (NOTE: asset backend source & analysis mode are strictly manual choices — never auto-overwritten!)
   const catEl = $("batchCategoryInput");
   if (catEl && catEl.dataset.userTouched !== "1" && scope) {
     if (/月度|月报|整月/.test(scope)) {
@@ -4373,42 +5139,69 @@ async function openBatchCreateModal(targetBatchId = null) {
   __precheckSeq++;
   state.batchModalTargetId = targetBatchId;
   const isAppend = Boolean(targetBatchId);
+  const needAppendSrc = isAppend && appendBatchNeedsManualSource();
   $("batchModalTitle").textContent = isAppend
     ? `向「${state.currentBatch?.name || "当前合集"}」追加素材（自动匹配历史 / 去重）`
-    : "新建批量诊断合集（自动匹配历史 ID + 后台 4 路并发）";
+    : `新建批量诊断合集（自动匹配历史 ID + 后台 ${state.maxWorkers || 6} 路公平并发）`;
   $("submitBatchModalBtn").textContent = isAppend ? "追加到当前合集并后台诊断" : "开始后台批量诊断";
   $("batchMetaFields").classList.toggle("hidden", isAppend);
-  $("batchNoteRow").classList.toggle("hidden", isAppend);
+  $("batchNoteRow").classList.toggle("hidden", isAppend && !needAppendSrc);
+  $("batchSourceSelect")?.closest(".form-row")?.classList.toggle("hidden", isAppend && !needAppendSrc);
+  $("batchModeSelect")?.closest(".form-row")?.classList.toggle("hidden", isAppend);
+  $("batchCategoryInput")?.closest(".form-row")?.classList.toggle("hidden", isAppend);
+  $("batchNoteInput")?.closest(".form-row")?.classList.toggle("hidden", isAppend);
 
   if (!isAppend) {
     populateBatchScopePresets();
-    let savedProd = "仙侠示例";
+    refreshProductOptions();
     let savedOwner = "";
     try {
-      savedProd = localStorage.getItem("xj_batch_prod") || "仙侠示例";
+      // Purge stale legacy "示例旧版" if present
+      const oldProd = localStorage.getItem("xj_batch_prod") || "";
+      if (oldProd === "示例旧版" || oldProd === "示例旧版") {
+        localStorage.removeItem("xj_batch_prod");
+      }
       savedOwner = localStorage.getItem("xj_batch_owner") || "";
     } catch {
       // ignore storage errors
     }
     if ($("batchProdInput")) {
-      $("batchProdInput").value = savedProd;
+      $("batchProdInput").value = "";
       $("batchProdInput").classList.remove("is-invalid");
     }
+    closeBatchProdMenu();
     if ($("batchScopeInput")) {
       $("batchScopeInput").value = "";
       $("batchScopeInput").classList.remove("is-invalid");
     }
     if ($("batchOwnerInput")) {
-      $("batchOwnerInput").value = savedOwner;
+      $("batchOwnerInput").value = (state.currentUser && state.currentUser.display_name) || savedOwner;
       $("batchOwnerInput").classList.remove("is-invalid");
     }
     $("batchNoteInput").value = "";
-    $("batchModeSelect").value = state.contentMode || "auto";
+    if ($("batchModeSelect")) {
+      $("batchModeSelect").value = "";
+      $("batchModeSelect").classList.remove("is-invalid");
+    }
+    if ($("batchSourceSelect")) {
+      $("batchSourceSelect").value = "";
+      $("batchSourceSelect").dataset.userTouched = "0";
+      $("batchSourceSelect").classList.remove("is-invalid");
+    }
     if ($("batchCategoryInput")) {
       $("batchCategoryInput").value = "周会复盘";
       $("batchCategoryInput").dataset.userTouched = "0";
     }
+    $("batchVisRow")?.classList.remove("hidden");
+    setBatchCreateVisibility("private");
     syncStructuredBatchName();
+  } else {
+    $("batchVisRow")?.classList.add("hidden");
+    if (needAppendSrc && $("batchSourceSelect")) {
+      $("batchSourceSelect").value = "";
+      $("batchSourceSelect").dataset.userTouched = "0";
+      $("batchSourceSelect").classList.remove("is-invalid");
+    }
   }
   $("batchRawTextarea").value = "";
   $("batchParsedCount").textContent = "已识别 0 条";
@@ -4417,8 +5210,12 @@ async function openBatchCreateModal(targetBatchId = null) {
 
   $("batchCreateModal").classList.remove("hidden");
   setTimeout(() => {
-    if (!isAppend && $("batchScopeInput")) {
+    if (!isAppend && $("batchProdInput") && !$("batchProdInput").value) {
+      $("batchProdInput").focus();
+    } else if (!isAppend && $("batchScopeInput")) {
       $("batchScopeInput").focus();
+    } else if (needAppendSrc && $("batchSourceSelect")) {
+      $("batchSourceSelect").focus();
     } else {
       $("batchRawTextarea").focus();
     }
@@ -4427,13 +5224,18 @@ async function openBatchCreateModal(targetBatchId = null) {
 
 async function submitBatchModal() {
   const isAppend = Boolean(state.batchModalTargetId);
+  const existingBatchSrc = normalizeAssetSource(state.currentBatch?.asset_source || "auto");
+  const needAppendSrc = isAppend && existingBatchSrc !== "mkt" && existingBatchSrc !== "zeus";
   let structuredName = "";
+  let chosenSource = "";
+  let chosenMode = "";
   if (!isAppend) {
     const parts = syncStructuredBatchName();
-    if (!parts.prod) {
+    if (!parts.prod || parts.prod === "示例旧版" || parts.prod === "示例旧版") {
       $("batchProdInput")?.classList.add("is-invalid");
       $("batchProdInput")?.focus();
-      showToast("请先填写「1. 产品」（如：仙侠示例），填齐 3 项后自动生成归档命名");
+      openBatchProdMenu(true);
+      showToast("请先选择或输入「1. 产品」（如：仙侠Demo、武侠Demo或其他游戏名）");
       return;
     }
     if (!parts.scope) {
@@ -4445,15 +5247,36 @@ async function submitBatchModal() {
     if (!parts.owner) {
       $("batchOwnerInput")?.classList.add("is-invalid");
       $("batchOwnerInput")?.focus();
-      showToast("请先填写「3. 负责人姓名」（如：负责人A），方便团队归档");
+      showToast("请先填写「3. 负责人姓名」（如：示例负责人），方便团队归档");
+      return;
+    }
+    chosenSource = ($("batchSourceSelect")?.value || "").trim().toLowerCase();
+    if (chosenSource !== "mkt" && chosenSource !== "zeus") {
+      $("batchSourceSelect")?.classList.add("is-invalid");
+      $("batchSourceSelect")?.focus();
+      showToast("请先手动选择「素材后台来源」（MKT 后台 / 宙斯后台二选一）");
+      return;
+    }
+    chosenMode = ($("batchModeSelect")?.value || "").trim().toLowerCase();
+    if (!["auto", "buying_ad", "douyin_viral"].includes(chosenMode)) {
+      $("batchModeSelect")?.classList.add("is-invalid");
+      $("batchModeSelect")?.focus();
+      showToast("请先手动选择「拆解模式」（智能判别 / 游戏买量广告 / 泛娱乐热点三选一）");
       return;
     }
     structuredName = parts.fullName;
     try {
-      localStorage.setItem("xj_batch_prod", parts.prod);
       localStorage.setItem("xj_batch_owner", parts.owner);
     } catch {
       // ignore storage errors
+    }
+  } else if (needAppendSrc) {
+    chosenSource = ($("batchSourceSelect")?.value || "").trim().toLowerCase();
+    if (chosenSource !== "mkt" && chosenSource !== "zeus") {
+      $("batchSourceSelect")?.classList.add("is-invalid");
+      $("batchSourceSelect")?.focus();
+      showToast("当前合集未绑定固定后台，追加素材前请先手动选择「素材后台来源」（MKT 后台 / 宙斯后台二选一）");
+      return;
     }
   }
 
@@ -4479,24 +5302,36 @@ async function submitBatchModal() {
   btn.textContent = "提交中…";
 
   const extConnected = Boolean(state.extReady || getExtVersion());
+  const extSupportsZeus = isExtZeusReady();
   try {
     const url = isAppend
       ? `/api/batches/${encodeURIComponent(state.batchModalTargetId)}/items`
       : "/api/batches";
+    const batchAssetSource = isAppend
+      ? needAppendSrc
+        ? chosenSource
+        : existingBatchSrc
+      : chosenSource;
+    const effectiveClientHasExt = extSupportsZeus;
     const body = isAppend
       ? {
           raw_inputs: rawInputs,
           record_ids: [],
-          client_has_ext: extConnected,
+          asset_source: batchAssetSource,
+          client_has_ext: effectiveClientHasExt,
         }
       : {
           name: structuredName,
+          product: cleanBatchNameSegment($("batchProdInput")?.value).slice(0, 20),
           note: $("batchNoteInput").value.trim(),
           category: $("batchCategoryInput")?.value || "周会复盘",
           raw_inputs: rawInputs,
           record_ids: [],
-          content_mode: $("batchModeSelect").value || "auto",
-          client_has_ext: extConnected,
+          content_mode: chosenMode,
+          asset_source: batchAssetSource,
+          client_has_ext: effectiveClientHasExt,
+          visibility: state.batchCreateVis || "private",
+          visible_teams: getCheckedTeamsFromContainer($("batchVisTeamChecks")),
         };
     const res = await fetch(url, {
       method: "POST",
@@ -4506,8 +5341,15 @@ async function submitBatchModal() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "提交批量合集失败");
 
+    if (Array.isArray(data.products) && data.products.length) {
+      mergeProductOptions(data.products);
+    } else if (!isAppend) {
+      const enteredProd = cleanBatchNameSegment($("batchProdInput")?.value).slice(0, 20);
+      if (enteredProd) mergeProductOptions([...(state.productOptions || []), enteredProd]);
+    }
     closeBatchCreateModal();
     const batch = data.batch;
+    markBatchInitiatedInThisTab(batch.id);
     if (batch.overall_status === "running" || batch.trend_status === "generating") {
       __watchedBatchIds.add(batch.id);
       ensureBatchWatcherLoop();
@@ -4515,6 +5357,12 @@ async function submitBatchModal() {
     loadHomeBatches();
     renderBatchView(batch);
     if (batch.pending_ext_count > 0) {
+      if (batchAssetSource === "mkt" || batchAssetSource === "zeus") {
+        __extAuthPausedMap.delete(batchAssetSource);
+      } else {
+        __extAuthPausedMap.clear();
+      }
+      await resetExtensionAuthCircuit(batchAssetSource);
       pumpBatchExtensionItems(batch);
     }
     const cacheMsg = batch.cached_count > 0 ? `（其中 ${batch.cached_count} 条已秒调历史缓存）` : "";
@@ -4553,7 +5401,7 @@ async function openBatchView(batchId, updateHash = true) {
       __watchedBatchIds.add(data.batch.id);
       ensureBatchWatcherLoop();
     }
-    if (data.batch.pending_ext_count > 0) {
+    if (data.batch.pending_ext_count > 0 && __initiatedBatchIds.has(data.batch.id)) {
       pumpBatchExtensionItems(data.batch);
     }
     if (updateHash && navSeq === __viewNavSeq) {
@@ -4576,7 +5424,7 @@ function stripLeadingMaterialIds(raw) {
     const m = s.match(/^(\d{4,10})\s*[·\-_\s]+(.*)$/);
     if (!m) break;
     const num = Number(m[1]);
-    // Preserve 4-digit calendar years (1998..2099) such as "2026 仙侠示例新春福利"
+    // Preserve 4-digit calendar years (1998..2099) such as "2026 仙侠Demo新春福利"
     if (m[1].length === 4 && num >= 1998 && num <= 2099) break;
     const rest = (m[2] || "").trim();
     if (!rest) break;
@@ -4789,6 +5637,48 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
     statusPill.className = "tag tag-neutral mono-num";
   }
 
+  const srcPill = $("batchViewSourcePill");
+  if (srcPill) {
+    const srcLabel = formatAssetSourceLabel(batch.asset_source);
+    if (srcLabel) {
+      srcPill.textContent = srcLabel;
+      srcPill.className = batch.asset_source === "zeus" ? "tag tag-brand" : "tag tag-neutral";
+      srcPill.classList.remove("hidden");
+    } else {
+      srcPill.classList.add("hidden");
+    }
+  }
+
+  const visBadge = $("batchViewVisBadge");
+  if (visBadge) {
+    const vMode = batch.visibility || "public";
+    visBadge.textContent = batch.visibility_label || (vMode === "private" ? "仅自己可见" : vMode === "team" ? "组内分享" : "全组公开");
+    visBadge.className = `vis-pill ${vMode === "private" ? "is-private" : vMode === "team" ? "is-team" : "is-public"}`;
+  }
+  const ownerTag = $("batchViewOwnerTag");
+  if (ownerTag) {
+    const oTxt = batch.owner_name
+      ? `${batch.owner_name}${batch.owner_team_label ? " · " + batch.owner_team_label : ""}`
+      : "";
+    if (oTxt) {
+      ownerTag.textContent = oTxt;
+      ownerTag.classList.remove("hidden");
+    } else {
+      ownerTag.classList.add("hidden");
+    }
+  }
+  const canEditBatch = Boolean(batch.can_edit);
+  $("batchVisSettingsBtn")?.classList.toggle("hidden", !canEditBatch);
+  $("renameBatchBtn")?.classList.toggle("hidden", !canEditBatch);
+  $("batchCategorySelect")?.classList.toggle("hidden", !canEditBatch);
+  $("importBatchMetricsBtn")?.classList.toggle("hidden", !canEditBatch);
+  $("refreshBatchTrendBtn")?.classList.toggle("hidden", !canEditBatch);
+  $("appendBatchBtn")?.classList.toggle("hidden", !canEditBatch);
+  $("pinBatchBtn")?.classList.toggle("hidden", !canEditBatch);
+  $("deleteBatchBtn")?.classList.toggle("hidden", !canEditBatch);
+  $("reimportBatchMetricsBtn")?.classList.toggle("hidden", !canEditBatch);
+  $("clearBatchMetricsBtn")?.classList.toggle("hidden", !canEditBatch);
+
   $("batchViewMetaLine").textContent = `创建于 ${batch.created_at || "-"} · 共 ${batch.total_count} 条（历史秒调 ${batch.cached_count} 条 · 新跑 ${Math.max(0, batch.completed_count - batch.cached_count)} 条）`;
   const noteEl = $("batchViewNoteLine");
   if (batch.note) {
@@ -4800,13 +5690,16 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
 
   // Live progress banner
   const liveBar = $("batchLiveBar");
+  const hasPendingExt = Number(batch.pending_ext_count || 0) > 0;
+  const isThisTabPumping = __initiatedBatchIds.has(batch.id);
   if (batch.overall_status === "running") {
     liveBar.classList.remove("hidden");
     const activeNum = (batch.running_count || 0) + (batch.pending_ext_count || 0);
-    $("batchLiveText").textContent =
-      batch.pending_ext_count > 0
-        ? `MKT 伴侣正在后台拉取 ${batch.pending_ext_count} 条原片并送入 4 路并发队列（已完成 ${batch.completed_count}/${batch.total_count}）…`
-        : `公司主机正在后台 4 路并发诊断 ${activeNum} 条新素材（已完成 ${batch.completed_count}/${batch.total_count}，可随时切换看其他报告，跑完自动提醒）…`;
+    $("batchLiveText").textContent = hasPendingExt
+      ? isThisTabPumping
+        ? `双后台伴侣正在后台拉取 ${batch.pending_ext_count} 条原片并送入 ${state.maxWorkers || 6} 路公平并发队列（已完成 ${batch.completed_count}/${batch.total_count}）…`
+        : `尚有 ${batch.pending_ext_count} 条原片等待浏览器伴侣接管拉取（原发起标签页未处于接管状态，已完成 ${batch.completed_count}/${batch.total_count}；如需在当前页续跑请点右上角「继续拉取待处理」）`
+      : `公司主机正在后台 ${state.maxWorkers || 6} 路公平并发诊断 ${activeNum} 条新素材（已完成 ${batch.completed_count}/${batch.total_count}，可随时切换看其他报告，跑完自动提醒）…`;
     const pct = Math.max(4, Math.min(99, Number(batch.progress_pct || 5)));
     $("batchLivePct").textContent = `${pct}%`;
     $("batchLiveFill").style.width = `${pct}%`;
@@ -4814,20 +5707,40 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
     liveBar.classList.add("hidden");
   }
 
-  // Retry failed button & ext warning banner
-  const extConnected = Boolean(state.extReady || getExtVersion());
+  // Retry failed / resume pending_ext button & ext warning banner
+  const extSupportsZeus = isExtZeusReady();
   const retryBtn = $("retryBatchFailedBtn");
   if (retryBtn) {
     const hasFailed = Number(batch.failed_count || 0) > 0;
-    retryBtn.classList.toggle("hidden", !hasFailed);
-    retryBtn.textContent = hasFailed ? `重试未成功 (${batch.failed_count})` : "重试未成功";
+    const needResumePending = canEditBatch && hasPendingExt && !isThisTabPumping;
+    retryBtn.classList.toggle("hidden", !(canEditBatch && (hasFailed || needResumePending)));
+    if (hasFailed && needResumePending) {
+      retryBtn.textContent = `重试/继续拉取 (${Number(batch.failed_count || 0) + Number(batch.pending_ext_count || 0)})`;
+    } else if (hasFailed) {
+      retryBtn.textContent = `重试未成功 (${batch.failed_count})`;
+    } else if (needResumePending) {
+      retryBtn.textContent = `继续拉取待处理 (${batch.pending_ext_count})`;
+    } else {
+      retryBtn.textContent = "重试未成功";
+    }
   }
   const viewExtWarn = $("batchViewExtWarn");
   if (viewExtWarn) {
-    const hasFailedMkt = (batch.items || []).some(
+    const bSrc = normalizeAssetSource(batch.asset_source || "auto");
+    const extReadyForBatch = extSupportsZeus;
+    const hostReady =
+      bSrc === "zeus"
+        ? state.zeusHostLoggedIn
+        : bSrc === "mkt"
+        ? state.mktHostLoggedIn
+        : state.mktHostLoggedIn || state.zeusHostLoggedIn;
+    const hasFailedBackend = (batch.items || []).some(
       (it) => it.status === "failed" && !isDouyinText(it.raw_query || "")
     );
-    viewExtWarn.classList.toggle("hidden", !(hasFailedMkt && !extConnected && !state.mktHostLoggedIn));
+    viewExtWarn.classList.toggle(
+      "hidden",
+      !(canEditBatch && (hasFailedBackend || hasPendingExt) && !extReadyForBatch && !hostReady)
+    );
   }
 
   // Refresh trend button state
@@ -4930,6 +5843,13 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
         const dName = d.direction || d.type_name || "未分类";
         const idList = d.design_ids || d.material_ids || [];
         const matchedItems = resolveBatchItemsFromIds(idList, lookup, d.why_it_works || "");
+        const subTierText =
+          !d.sub_breakdown && Array.isArray(d.sub_tiers) && d.sub_tiers.length
+            ? d.sub_tiers
+                .map((st) => `${st.label || ""}${st.ratio_pct != null ? ` ${st.ratio_pct}%` : st.count != null ? ` ${st.count}条` : ""}`)
+                .filter(Boolean)
+                .join(" · ")
+            : d.sub_breakdown || "";
         return `
         <div class="trend-dist-row">
           <div class="trend-dist-head">
@@ -4937,7 +5857,7 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
             <span class="trend-dist-num mono-num">${esc(d.count)} 条 · ${esc(d.ratio_pct)}%</span>
           </div>
           <div class="trend-bar-track"><div class="trend-bar-fill" style="width:${pct}%"></div></div>
-          ${d.sub_breakdown ? `<div class="direction-sub-line">${esc(d.sub_breakdown)}</div>` : ""}
+          ${subTierText ? `<div class="direction-sub-line">${esc(subTierText)}</div>` : ""}
           ${d.why_it_works ? `<div class="trend-dist-why">${linkifyBatchText(d.why_it_works, lookup)}</div>` : ""}
           ${matchedItems.length ? renderVisualMaterialChips(matchedItems, false, 4) : ""}
         </div>`;
@@ -5176,14 +6096,544 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
     trendBody.dataset.batchId = batch.id || "";
   }
 
+  // Render Unified UA Performance x AI Tags Dashboard (when Excel/CSV is imported)
+  if (state.batchPerfBatchId !== batch.id) {
+    state.batchPerfBatchId = batch.id || "";
+    state.batchPerfMode = "ex_whale";
+    state.batchPerfSort = "default";
+    state.batchPerfFilter = "all";
+  }
+  renderBatchPerfDashboard(batch);
+
   // Render Collection Material Cards Matrix
+  renderBatchItemsMatrix(batch);
+}
+
+function safeMediaPlayUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return "";
+  if (s.startsWith("/media/")) return s;
+  try {
+    const u = new URL(s);
+    if (u.protocol === "https:") return u.href;
+  } catch {}
+  return "";
+}
+
+function fmtYuan(val) {
+  const n = Number(val || 0);
+  if (n >= 10000) return `¥${(n / 10000).toFixed(2)}万`;
+  return `¥${Math.round(n).toLocaleString("zh-CN")}`;
+}
+
+function roiPillClass(roi, isWhale = false) {
+  if (isWhale) return "is-neutral";
+  const r = Number(roi || 0);
+  if (r >= 30) return "is-good";
+  if (r >= 20) return "is-potential";
+  if (r < 15) return "is-bad";
+  return "is-neutral";
+}
+
+function closePerfVideoModal() {
+  const modal = $("perfVideoModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  const vid = $("perfModalVideo");
+  if (vid) {
+    try {
+      vid.pause();
+      vid.removeAttribute("src");
+      vid.load();
+    } catch {}
+  }
+}
+
+function openPerfVideoModal(vObj) {
+  const modal = $("perfVideoModal");
+  if (!modal || !vObj) return;
+  const did = String(vObj.design_id || "").trim();
+  const playUrl = safeMediaPlayUrl(vObj.local_video_url) || safeMediaPlayUrl(vObj.video_url);
+  const rawExternal = safeMediaPlayUrl(vObj.video_url) || playUrl;
+
+  const idPill = $("perfVideoIdPill");
+  if (idPill) idPill.textContent = did ? `设计ID ${did}` : "原片预览";
+
+  const tagPill = $("perfVideoTagPill");
+  if (tagPill) {
+    if (vObj.business_tag) {
+      tagPill.textContent = vObj.business_tag;
+      tagPill.classList.remove("hidden");
+    } else {
+      tagPill.classList.add("hidden");
+    }
+  }
+
+  const whalePill = $("perfVideoWhalePill");
+  if (whalePill) {
+    if (vObj.is_whale) {
+      whalePill.textContent = "撞大R / 极小样本预警";
+      whalePill.classList.remove("hidden");
+    } else {
+      whalePill.classList.add("hidden");
+    }
+  }
+
+  const titleEl = $("perfVideoModalTitle");
+  if (titleEl) titleEl.textContent = vObj.name || vObj.short_name || did || "原片预览";
+
+  const vid = $("perfModalVideo");
+  const emptyEl = $("perfModalVideoEmpty");
+  if (vid && emptyEl) {
+    if (playUrl) {
+      vid.classList.remove("hidden");
+      emptyEl.classList.add("hidden");
+      vid.src = playUrl;
+      vid.poster = vObj.thumb_url || "";
+      vid.load();
+      vid.play().catch(() => {});
+    } else {
+      vid.classList.add("hidden");
+      emptyEl.classList.remove("hidden");
+      try { vid.pause(); } catch {}
+    }
+  }
+
+  const mGrid = $("perfVmMetricsGrid");
+  if (mGrid) {
+    const boxes = [
+      { k: "媒体消耗", v: fmtYuan(vObj.spend) },
+      { k: "期内回本率", v: `${Number(vObj.roi_pct || 0).toFixed(1)}%` },
+      { k: "去重创角数", v: `${Number(vObj.roles || 0)} 角` },
+      { k: "期内付费人数 / 率", v: `${Number(vObj.payers || 0)} 人 (${Number(vObj.pay_rate_pct || 0).toFixed(1)}%)` },
+      { k: "期内付费 ARPU", v: `¥${Math.round(Number(vObj.arpu || 0))}` },
+      { k: "次日留存 / 3日留存", v: `${Number(vObj.ret1_pct || 0).toFixed(1)}% / ${Number(vObj.ret3_pct || 0).toFixed(1)}%` },
+    ];
+    mGrid.innerHTML = boxes
+      .map(
+        (b) => `
+        <div class="perf-vm-metric-box">
+          <div class="perf-vm-metric-k">${esc(b.k)}</div>
+          <div class="perf-vm-metric-v mono-num">${esc(b.v)}</div>
+        </div>`
+      )
+      .join("");
+  }
+
+  const whaleNote = $("perfVmWhaleNote");
+  if (whaleNote) {
+    if (vObj.is_whale && vObj.outlier_reason) {
+      whaleNote.textContent = `大R / 极小样本提醒：${vObj.outlier_reason}。请结合创角样本与留存判断，避免直接把单条高回本当作普适爆款模板。`;
+      whaleNote.classList.remove("hidden");
+    } else {
+      whaleNote.classList.add("hidden");
+    }
+  }
+
+  const sumBox = $("perfVmSummaryBox");
+  if (sumBox) {
+    if (vObj.plot_summary || vObj.flow_preview) {
+      $("perfVmPlotText").textContent = vObj.plot_summary || "";
+      $("perfVmFlowText").textContent = vObj.flow_preview ? `镜头节奏：${vObj.flow_preview}` : "";
+      sumBox.classList.remove("hidden");
+    } else {
+      sumBox.classList.add("hidden");
+    }
+  }
+
+  const openRepBtn = $("perfVmOpenReportBtn");
+  if (openRepBtn) {
+    if (vObj.record_id) {
+      openRepBtn.classList.remove("hidden");
+      openRepBtn.onclick = () => {
+        closePerfVideoModal();
+        if (state.currentBatch) {
+          openRecordFromBatch(state.currentBatch, vObj.record_id);
+        } else {
+          location.hash = `#history=${encodeURIComponent(vObj.record_id)}`;
+        }
+      };
+    } else {
+      openRepBtn.classList.add("hidden");
+      openRepBtn.onclick = null;
+    }
+  }
+
+  const rawLink = $("perfVmOpenRawLink");
+  if (rawLink) {
+    if (rawExternal) {
+      rawLink.href = rawExternal;
+      rawLink.classList.remove("hidden");
+    } else {
+      rawLink.classList.add("hidden");
+    }
+  }
+
+  modal.classList.remove("hidden");
+}
+
+function renderPerfVideoChipHtml(v, keyPrefix) {
+  const key = `${keyPrefix}_${v.design_id}`;
+  state.perfVideoMap[key] = v;
+  const thumbHtml = v.thumb_url
+    ? `<img class="perf-vid-chip-thumb" src="${esc(v.thumb_url)}" alt="" loading="lazy" />`
+    : `<span class="perf-vid-chip-play" aria-hidden="true">${svgIcon("play", 10)}</span>`;
+  const roiCls = roiPillClass(v.roi_pct, Boolean(v.is_whale));
+  return `
+    <button type="button" class="perf-vid-chip" data-perf-vid-key="${esc(key)}" title="${esc(v.name || v.design_id)} · 点击同屏播放原片">
+      ${thumbHtml}
+      <strong class="perf-vid-chip-id mono-num">${esc(v.design_id)}</strong>
+      <span class="perf-vid-chip-name">${esc(v.short_name || "")}</span>
+      <span class="perf-vid-chip-roi ${roiCls} mono-num">${Number(v.roi_pct || 0).toFixed(0)}%</span>
+    </button>`;
+}
+
+function renderPerfHighlightSegmentsHtml(segments) {
+  if (!Array.isArray(segments)) return "";
+  return segments
+    .map((seg) => {
+      const txt = esc(seg && seg.t != null ? seg.t : "");
+      if (!txt) return "";
+      const tone = seg.tone === "good" || seg.tone === "bad" || seg.tone === "brand" ? ` is-${seg.tone}` : "";
+      if (seg.b) {
+        return `<strong class="perf-hl-strong${tone}">${txt}</strong>`;
+      }
+      return txt;
+    })
+    .join("");
+}
+
+function renderBatchPerfDashboard(batch) {
+  const sec = $("batchPerfSection");
+  const importBtn = $("importBatchMetricsBtn");
+  if (!sec) return;
+
+  const dash = batch && batch.perf_dashboard;
+  if (!dash || !dash.views) {
+    sec.classList.add("hidden");
+    if (importBtn) importBtn.textContent = "导入投放数据";
+    return;
+  }
+
+  if (importBtn) importBtn.textContent = "更新投放数据";
+  sec.classList.remove("hidden");
+  state.perfVideoMap = {};
+
+  const mode = state.batchPerfMode === "raw" ? "raw" : "ex_whale";
+  $("perfModeExWhaleBtn")?.classList.toggle("is-active", mode === "ex_whale");
+  $("perfModeExWhaleBtn")?.setAttribute("aria-selected", String(mode === "ex_whale"));
+  $("perfModeRawBtn")?.classList.toggle("is-active", mode === "raw");
+  $("perfModeRawBtn")?.setAttribute("aria-selected", String(mode === "raw"));
+
+  const metaPill = $("batchPerfMetaPill");
+  if (metaPill) {
+    const aiCov = dash.ai_watched_count
+      ? ` · AI实看 ${dash.ai_watched_count} 条（覆盖 ${dash.ai_watched_spend_pct}% 消耗）`
+      : "";
+    metaPill.textContent = `共 ${dash.total_rows} 条 · 命中本合集 ${dash.matched_items_count}/${dash.batch_total_count}${aiCov}`;
+    metaPill.title = dash.filename || "";
+  }
+
+  const view = dash.views[mode] || dash.views.ex_whale;
+  const kpi = view.kpi || {};
+
+  const kpiRow = $("batchPerfKpiRow");
+  if (kpiRow) {
+    const whaleSub =
+      dash.whale_count > 0
+        ? `含 ${dash.whale_count} 条大R/小样本（扛 ${dash.whale_pay_share_pct}% 充值）`
+        : "未发现极端单大R异常项";
+    kpiRow.innerHTML = `
+      <div class="batch-kpi-box">
+        <div class="batch-kpi-label">${mode === "ex_whale" ? "真实有效消耗" : "全量总消耗"}</div>
+        <div class="batch-kpi-val mono-num">${esc(fmtYuan(kpi.spend))}</div>
+        <div class="batch-kpi-sub mono-num">共 ${esc(kpi.count)} 条 · 创角均价 ¥${esc(kpi.role_cost)}</div>
+      </div>
+      <div class="batch-kpi-box">
+        <div class="batch-kpi-label">${mode === "ex_whale" ? "真实期内回本率" : "表观全量回本率"}</div>
+        <div class="batch-kpi-val mono-num" style="color:var(--brand);">${esc(kpi.roi_pct)}%</div>
+        <div class="batch-kpi-sub">${mode === "ex_whale" ? `全量表观 ${esc(dash.raw_roi_pct)}% · 真实充值 ${esc(fmtYuan(kpi.pay_amt))}` : esc(whaleSub)}</div>
+      </div>
+      <div class="batch-kpi-box">
+        <div class="batch-kpi-label">付费率 / 去重创角</div>
+        <div class="batch-kpi-val mono-num">${esc(kpi.pay_rate_pct)}%</div>
+        <div class="batch-kpi-sub mono-num">${esc(Number(kpi.roles || 0).toLocaleString("zh-CN"))} 创角 · ${esc(kpi.payers)} 人付费</div>
+      </div>
+      <div class="batch-kpi-box">
+        <div class="batch-kpi-label">真实 ARPU / 留存</div>
+        <div class="batch-kpi-val mono-num">¥${esc(Math.round(Number(kpi.arpu || 0)))}</div>
+        <div class="batch-kpi-sub mono-num">次留 ${esc(kpi.ret1_pct)}% · 3留 ${esc(kpi.ret3_pct)}%</div>
+      </div>`;
+  }
+
+  const hlBox = $("batchPerfHighlights");
+  if (hlBox) {
+    const cards = Array.isArray(view.highlight_cards) ? view.highlight_cards : [];
+    const bullets = Array.isArray(view.highlights) ? view.highlights : [];
+    if (cards.length) {
+      hlBox.innerHTML = `
+        <div class="perf-highlights-head">
+          <span class="perf-highlights-title">一分钟核心结论</span>
+          <span class="perf-highlights-sub">${mode === "ex_whale" ? "已剔除单大R与极小样本" : "当前为未剔除大R全量口径"}</span>
+        </div>
+        <div class="perf-highlights-grid">
+          ${cards
+            .map(
+              (c) => `
+            <div class="perf-hl-card is-${esc(c.level || "info")}">
+              <span class="perf-hl-badge is-${esc(c.level || "info")}">${esc(c.tag || "重点")}</span>
+              <span class="perf-hl-text">${renderPerfHighlightSegmentsHtml(c.segments)}</span>
+            </div>`
+            )
+            .join("")}
+        </div>`;
+      hlBox.classList.remove("hidden");
+    } else if (bullets.length) {
+      hlBox.innerHTML = `<div class="perf-highlights-title">一分钟核心结论（${mode === "ex_whale" ? "已剔除单大R/极小样本" : "全量口径"}）</div>
+         <ul class="perf-highlights-list">${bullets.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>`;
+      hlBox.classList.remove("hidden");
+    } else {
+      hlBox.innerHTML = "";
+      hlBox.classList.add("hidden");
+    }
+  }
+
+  const tableWrap = $("batchPerfTableWrap");
+  if (tableWrap) {
+    const cats = Array.isArray(view.categories) ? view.categories : [];
+    tableWrap.innerHTML = `
+      <table class="perf-table">
+        <thead>
+          <tr>
+            <th class="perf-col-cat">AI 素材类型</th>
+            <th class="perf-col-num">消耗占比</th>
+            <th class="perf-col-num">付费 / ARPU</th>
+            <th class="perf-col-num">次留 / 3留</th>
+            <th class="perf-col-roi">${mode === "ex_whale" ? "真实回本" : "全量回本"}</th>
+            <th class="perf-col-verdict">结论建议</th>
+            <th class="perf-col-reps">代表原片（点击同屏播放）</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${cats
+            .map((c) => {
+              const repsHtml = (c.rep_videos || [])
+                .map((rv) => renderPerfVideoChipHtml({ ...rv, business_tag: c.category }, `cat_${c.category}`))
+                .join("");
+              const vLvl = esc(c.verdict_level || "neutral");
+              const vTag = c.verdict_tag || "";
+              const vShort = c.verdict_short || c.verdict_text || "";
+              const verdictHtml = vTag
+                ? `<div class="perf-verdict-cell">
+                     <span class="perf-verdict-tag is-${vLvl}">${esc(vTag)}</span>
+                     <span class="perf-verdict-sub">${esc(vShort)}</span>
+                   </div>`
+                : `<span class="perf-verdict-sub">${esc(vShort)}</span>`;
+              return `
+              <tr>
+                <td class="perf-col-cat">
+                  <button type="button" class="perf-cat-link" data-perf-filter-cat="${esc(c.category)}" title="点击筛选下方该类别素材卡片">${esc(c.category)}</button>
+                  <div class="perf-cell-sub mono-num">${esc(c.count)} 条</div>
+                </td>
+                <td class="perf-col-num mono-num">
+                  <div class="perf-cell-main">${esc(c.spend_share_pct)}%</div>
+                  <div class="perf-cell-sub">${esc(fmtYuan(c.spend))}</div>
+                </td>
+                <td class="perf-col-num mono-num">
+                  <div class="perf-cell-main">${esc(c.pay_rate_pct)}%</div>
+                  <div class="perf-cell-sub">${esc(c.roles)}角 · ¥${esc(Math.round(c.arpu || 0))}</div>
+                </td>
+                <td class="perf-col-num mono-num">
+                  <div class="perf-cell-main">${esc(c.ret1_pct)}%</div>
+                  <div class="perf-cell-sub">3留 ${esc(c.ret3_pct)}%</div>
+                </td>
+                <td class="perf-col-roi">
+                  <span class="perf-roi-pill is-${vLvl} mono-num">${esc(c.roi_pct)}%</span>
+                </td>
+                <td class="perf-col-verdict">${verdictHtml}</td>
+                <td class="perf-col-reps"><div class="perf-rep-chips">${repsHtml || `<span class="muted-small">-</span>`}</div></td>
+              </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table>`;
+  }
+
+  const alertsGrid = $("batchPerfAlertsGrid");
+  if (alertsGrid) {
+    const whales = Array.isArray(dash.whale_alerts) ? dash.whale_alerts : [];
+    const pitfalls = Array.isArray(dash.pitfall_alerts) ? dash.pitfall_alerts : [];
+    const renderAlertList = (rows, prefix, kind) => {
+      const limit = 4;
+      const itemsHtml = rows
+        .slice(0, 8)
+        .map((item, idx) => {
+          const reasonHtml =
+            kind === "whale"
+              ? `<strong>${esc(item.outlier_reason)}</strong> · 消耗 ${esc(fmtYuan(item.spend))} · 次留 ${esc(item.ret1_pct)}%`
+              : `消耗 <strong>${esc(fmtYuan(item.spend))}</strong> · 付费 ${esc(item.pay_rate_pct)}% · 次留 ${esc(item.ret1_pct)}%`;
+          return `
+            <div class="perf-alert-row ${idx >= limit ? "is-extra hidden" : ""}" data-alert-extra="${prefix}">
+              ${renderPerfVideoChipHtml(item, prefix)}
+              <span class="perf-alert-reason mono-num">${reasonHtml}</span>
+            </div>`;
+        })
+        .join("");
+      const moreCnt = Math.min(rows.length, 8) - limit;
+      const moreBtn =
+        moreCnt > 0
+          ? `<button type="button" class="perf-alert-more-btn" data-expand-alert="${prefix}" data-more-cnt="${moreCnt}">展开其余 ${moreCnt} 条</button>`
+          : "";
+      return itemsHtml + moreBtn;
+    };
+
+    const whaleHtml = whales.length
+      ? `<div class="perf-alert-panel is-whale">
+           <div class="perf-alert-title">撞大R / 极小样本假高回本预警（勿直接当爆款模板）</div>
+           <div class="perf-alert-list">${renderAlertList(whales, "whale", "whale")}</div>
+         </div>`
+      : "";
+    const pitHtml = pitfalls.length
+      ? `<div class="perf-alert-panel is-pitfall">
+           <div class="perf-alert-title">高消耗低回本避坑清单（消耗 ≥ ¥1,500 且 回本 &lt; 18%）</div>
+           <div class="perf-alert-list">${renderAlertList(pitfalls, "pit", "pit")}</div>
+         </div>`
+      : "";
+    alertsGrid.innerHTML = whaleHtml + pitHtml;
+    alertsGrid.classList.toggle("hidden", !whaleHtml && !pitHtml);
+
+    alertsGrid.querySelectorAll("[data-expand-alert]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.expandAlert;
+        const expanded = btn.dataset.expanded === "1";
+        alertsGrid.querySelectorAll(`[data-alert-extra="${key}"].is-extra`).forEach((el) => {
+          el.classList.toggle("hidden", expanded);
+        });
+        btn.dataset.expanded = expanded ? "0" : "1";
+        btn.textContent = expanded ? `展开其余 ${btn.dataset.moreCnt} 条` : "收起";
+      });
+    });
+  }
+
+  sec.querySelectorAll(".perf-vid-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const vObj = state.perfVideoMap[btn.dataset.perfVidKey];
+      if (vObj) openPerfVideoModal(vObj);
+    });
+  });
+
+  sec.querySelectorAll(".perf-cat-link").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cat = btn.dataset.perfFilterCat || "all";
+      state.batchPerfFilter = state.batchPerfFilter === cat ? "all" : cat;
+      renderBatchItemsMatrix(state.currentBatch);
+      $("batchPerfFilterBar")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  });
+}
+
+function renderBatchItemsMatrix(batch) {
+  if (!batch) return;
   const grid = $("batchItemsGrid");
-  const items = batch.items || [];
+  const filterBar = $("batchPerfFilterBar");
+  const tr = batch.trend_report;
+  const rawItems = (batch.items || []).map((it, origIdx) => ({ ...it, __origIdx: origIdx }));
+  const hasPerf = Boolean(batch.perf_dashboard);
+
+  // Render Sort & Filter Bar when performance data is attached
+  if (filterBar) {
+    if (!hasPerf) {
+      filterBar.classList.add("hidden");
+      filterBar.innerHTML = "";
+    } else {
+      const tagCounts = new Map();
+      let whaleCnt = 0;
+      for (const it of rawItems) {
+        const pm = it.perf_metrics;
+        if (pm) {
+          if (pm.business_tag) tagCounts.set(pm.business_tag, (tagCounts.get(pm.business_tag) || 0) + 1);
+          if (pm.is_whale) whaleCnt++;
+        }
+      }
+      const sortOpts = [
+        { k: "default", l: "默认顺序" },
+        { k: "spend", l: "按消耗降序" },
+        { k: "roi", l: "按回本降序" },
+        { k: "ret1", l: "按次留降序" },
+        { k: "pay_rate", l: "按付费率降序" },
+      ];
+      const filterChips = [
+        { k: "all", l: `全部 (${rawItems.length})` },
+        ...Array.from(tagCounts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map(([t, c]) => ({ k: t, l: `${t} (${c})` })),
+      ];
+      if (whaleCnt > 0) filterChips.push({ k: "__whale__", l: `仅看撞大R预警 (${whaleCnt})`, isWhale: true });
+
+      filterBar.innerHTML = `
+        <div class="perf-filter-group">
+          <span class="perf-filter-label">筛选标签：</span>
+          ${filterChips
+            .map(
+              (fc) =>
+                `<button type="button" class="perf-chip-btn ${fc.isWhale ? "is-whale-chip" : ""} ${state.batchPerfFilter === fc.k ? "is-active" : ""}" data-pf-cat="${esc(fc.k)}">${esc(fc.l)}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="perf-filter-group">
+          <span class="perf-filter-label">排序：</span>
+          ${sortOpts
+            .map(
+              (so) =>
+                `<button type="button" class="perf-chip-btn ${state.batchPerfSort === so.k ? "is-active" : ""}" data-pf-sort="${esc(so.k)}">${esc(so.l)}</button>`
+            )
+            .join("")}
+        </div>`;
+      filterBar.classList.remove("hidden");
+
+      filterBar.querySelectorAll("[data-pf-cat]").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.batchPerfFilter = b.dataset.pfCat || "all";
+          renderBatchItemsMatrix(state.currentBatch);
+        });
+      });
+      filterBar.querySelectorAll("[data-pf-sort]").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.batchPerfSort = b.dataset.pfSort || "default";
+          renderBatchItemsMatrix(state.currentBatch);
+        });
+      });
+    }
+  }
+
+  let items = rawItems;
+  if (hasPerf && state.batchPerfFilter && state.batchPerfFilter !== "all") {
+    if (state.batchPerfFilter === "__whale__") {
+      items = items.filter((it) => Boolean(it.perf_metrics && it.perf_metrics.is_whale));
+    } else {
+      items = items.filter((it) => it.perf_metrics && it.perf_metrics.business_tag === state.batchPerfFilter);
+    }
+  }
+  if (hasPerf && state.batchPerfSort !== "default") {
+    const keyMap = { spend: "spend", roi: "roi_pct", ret1: "ret1_pct", pay_rate: "pay_rate_pct" };
+    const field = keyMap[state.batchPerfSort];
+    if (field) {
+      items = [...items].sort((a, b) => {
+        const va = a.perf_metrics ? Number(a.perf_metrics[field] || 0) : -1;
+        const vb = b.perf_metrics ? Number(b.perf_metrics[field] || 0) : -1;
+        return vb - va;
+      });
+    }
+  }
+
   const weeklyMap = (tr && tr.material_weekly_briefs) || {};
-  $("batchItemsHint").textContent = `共 ${items.length} 条素材 · 点击卡片进入单条讲片，点「复制简述」直接复制该条周报剧情节奏`;
+  $("batchItemsHint").textContent = hasPerf
+    ? `当前显示 ${items.length}/${rawItems.length} 条 · 点「播原片」同屏即播，点卡片进入逐帧讲片`
+    : `共 ${rawItems.length} 条素材 · 点击卡片进入单条讲片，点「复制简述」直接复制该条周报剧情节奏`;
 
   grid.innerHTML = items
-    .map((it, idx) => {
+    .map((it) => {
+      const idx = it.__origIdx;
       const isDone = it.status === "completed" && it.record_id && !it.missing_record;
       const isFailed = it.status === "failed";
       const isRunning = it.status === "queued" || it.status === "processing" || it.status === "pending_ext";
@@ -5213,6 +6663,48 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
         it.flow_preview ||
         it.hook_preview ||
         "点击进入完整拉片拆解";
+      const pm = it.perf_metrics || null;
+      const canPlayDirect = Boolean(safeMediaPlayUrl(it.local_video_url) || (pm && safeMediaPlayUrl(pm.video_url)));
+      const perfKey = `card_${it.item_id}`;
+      if (canPlayDirect) {
+        state.perfVideoMap[perfKey] = {
+          design_id: it.design_id || it.raw_query || "",
+          name: it.title || it.raw_query || "",
+          short_name: it.title || "",
+          business_tag: (pm && pm.business_tag) || "",
+          spend: (pm && pm.spend) || 0,
+          roles: (pm && pm.roles) || 0,
+          payers: (pm && pm.payers) || 0,
+          pay_rate_pct: (pm && pm.pay_rate_pct) || 0,
+          arpu: (pm && pm.arpu) || 0,
+          ret1_pct: (pm && pm.ret1_pct) || 0,
+          ret3_pct: (pm && pm.ret3_pct) || 0,
+          roi_pct: (pm && pm.roi_pct) || 0,
+          is_whale: Boolean(pm && pm.is_whale),
+          outlier_reason: (pm && pm.outlier_reason) || "",
+          record_id: it.record_id || "",
+          thumb_url: it.thumb_url || "",
+          local_video_url: it.local_video_url || "",
+          video_url: (pm && pm.video_url) || "",
+          plot_summary: it.plot_summary || weeklyLine || "",
+          flow_preview: it.flow_preview || "",
+        };
+      }
+      const perfStripHtml = pm
+        ? `<div class="card-perf-strip">
+             <div class="card-perf-row mono-num">
+               <span>消耗 <strong>${esc(fmtYuan(pm.spend))}</strong> · ${esc(pm.roles)}角 · 付费 ${esc(Number(pm.pay_rate_pct || 0).toFixed(1))}%</span>
+               <span class="perf-roi-pill ${roiPillClass(pm.roi_pct, pm.is_whale)}">回本 ${esc(Number(pm.roi_pct || 0).toFixed(1))}%</span>
+             </div>
+             <div class="card-perf-row">
+               <span class="muted-small mono-num">次留 ${esc(Number(pm.ret1_pct || 0).toFixed(1))}% · ARPU ¥${esc(Math.round(pm.arpu || 0))}</span>
+               <span style="display:flex;gap:4px;align-items:center;">
+                 ${pm.is_whale ? `<span class="card-perf-whale" title="${esc(pm.outlier_reason)}">撞大R预警</span>` : ""}
+                 <span class="card-perf-tag">${esc(pm.business_tag || "")}</span>
+               </span>
+             </div>
+           </div>`
+        : "";
 
       return `
       <div class="batch-item-card ${isDone ? "is-clickable" : ""}" data-record-id="${esc(it.record_id || "")}" data-item-id="${esc(it.item_id)}">
@@ -5226,6 +6718,7 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
         <div class="batch-item-body">
           <div class="batch-item-title" title="${esc(it.title || it.raw_query)}">${esc(it.title || it.raw_query)}</div>
           <div class="batch-item-meta mono-num">${esc(matStr)}${esc(desStr)}${durStr ? ` · ${esc(durStr)}` : ""}</div>
+          ${perfStripHtml}
           ${
             isDone
               ? `<div class="batch-item-hook">${esc(weeklyLine)}</div>`
@@ -5236,10 +6729,11 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
           <div class="batch-item-foot">
             <span>${esc(it.audio_mode || (isDone ? "点击讲片" : isRunning ? "后台排队/分析中" : "可重试或移除"))}</span>
             <div class="batch-item-foot-actions">
+              ${canPlayDirect ? `<button type="button" class="mini-btn batch-play-direct-btn" data-perf-vid-key="${esc(perfKey)}" title="在本页弹窗直接播放原片">播原片</button>` : ""}
               ${isDone ? `<button type="button" class="mini-btn batch-quick-win-btn" data-quick-rec-id="${esc(it.record_id)}" title="弹出可移动速览小窗，不跳页直接看剧情和播放原片">小窗速览</button>` : ""}
               ${isDone ? `<button type="button" class="mini-btn batch-copy-brief-btn" data-copy-idx="${idx}" title="复制该条 3 列周报行">复制行</button>` : ""}
-              ${isFailed ? `<button type="button" class="mini-btn batch-retry-item-btn" data-retry-item-id="${esc(it.item_id)}" title="重新拉取并分析该素材">重试</button>` : ""}
-              <button type="button" class="mini-btn batch-remove-item-btn" data-remove-item-id="${esc(it.item_id)}" title="从此合集移除（不删历史记录）">移出</button>
+              ${isFailed && batch.can_edit ? `<button type="button" class="mini-btn batch-retry-item-btn" data-retry-item-id="${esc(it.item_id)}" title="重新拉取并分析该素材">重试</button>` : ""}
+              ${batch.can_edit ? `<button type="button" class="mini-btn batch-remove-item-btn" data-remove-item-id="${esc(it.item_id)}" title="从此合集移除（不删历史记录）">移出</button>` : ""}
             </div>
           </div>
         </div>
@@ -5253,6 +6747,403 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
       openRecordFromBatch(batch, card.dataset.recordId);
     });
   });
+
+  grid.querySelectorAll(".batch-play-direct-btn").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const vObj = state.perfVideoMap[btn.dataset.perfVidKey];
+      if (vObj) openPerfVideoModal(vObj);
+    });
+  });
+
+  bindBatchCardButtons(grid, batch, weeklyMap);
+}
+
+const metricsModalState = {
+  tab: "paste", // "paste" | "file"
+  pastedRows: null, // Array<Array<string>> from HTML table clipboard (handles multiline Feishu cells cleanly)
+  pastedText: "",
+  selectedFile: null,
+  previewData: null, // { default_sheet, batch_items_count, sheets: [...] }
+  selectedSheet: "",
+  selectedBlockIds: new Set(),
+  previewSeq: 0,
+  pasteDebounceTimer: null,
+  justPasted: false,
+};
+
+function extractRowsFromClipboardHtml(html) {
+  if (!html || !/<table[\s>]/i.test(html)) return null;
+  try {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const table = doc.querySelector("table");
+    if (!table) return null;
+    const trList = Array.from(table.rows || []);
+    if (!trList.length) return null;
+    const grid = [];
+    const occupied = [];
+    for (let rIdx = 0; rIdx < trList.length; rIdx++) {
+      const tr = trList[rIdx];
+      const cellList = Array.from(tr.cells || []);
+      if (!grid[rIdx]) grid[rIdx] = [];
+      if (!occupied[rIdx]) occupied[rIdx] = [];
+      let col = 0;
+      for (let cIdx = 0; cIdx < cellList.length; cIdx++) {
+        while (occupied[rIdx][col]) col++;
+        const cell = cellList[cIdx];
+        const txt = String(cell.textContent || "").replace(/\r\n/g, "\n").trim();
+        const rawRowSpan = parseInt(cell.getAttribute("rowspan") || "1", 10);
+        const rawColSpan = parseInt(cell.getAttribute("colspan") || "1", 10);
+        const maxRemainRows = Math.max(1, trList.length - rIdx);
+        const rowSpan = Number.isFinite(rawRowSpan)
+          ? Math.max(1, Math.min(200, maxRemainRows, rawRowSpan === 0 ? maxRemainRows : rawRowSpan))
+          : 1;
+        const colSpan = Number.isFinite(rawColSpan) ? Math.max(1, Math.min(20, rawColSpan)) : 1;
+        const cellTag = String(cell.tagName || "").toUpperCase();
+        const rowParentTag = String((tr.parentElement && tr.parentElement.tagName) || "").toUpperCase();
+        const shouldPropagateVertical =
+          rowSpan > 1 &&
+          Boolean(
+            cellTag === "TH" ||
+              rowParentTag === "THEAD" ||
+              (txt && txt.length <= 40 && !/^[\d.,%¥￥+\-\s]+$/.test(txt))
+          );
+        for (let dr = 0; dr < rowSpan; dr++) {
+          const targetR = rIdx + dr;
+          if (!grid[targetR]) grid[targetR] = [];
+          if (!occupied[targetR]) occupied[targetR] = [];
+          for (let dc = 0; dc < colSpan; dc++) {
+            const targetC = col + dc;
+            occupied[targetR][targetC] = true;
+            if (grid[targetR][targetC] === undefined) {
+              grid[targetR][targetC] = dc === 0 && (dr === 0 || shouldPropagateVertical) ? txt : "";
+            }
+          }
+        }
+        col += colSpan;
+      }
+    }
+    const rows = [];
+    for (let r = 0; r < trList.length; r++) {
+      const row = grid[r] || [];
+      const out = [];
+      for (let c = 0; c < row.length; c++) {
+        out.push(row[c] == null ? "" : String(row[c]));
+      }
+      if (out.length) rows.push(out);
+    }
+    return rows.length >= 2 ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
+function resetMetricsPreviewUI() {
+  metricsModalState.previewData = null;
+  metricsModalState.selectedSheet = "";
+  metricsModalState.selectedBlockIds.clear();
+  $("metricsPreviewArea")?.classList.add("hidden");
+  $("metricsPreviewErr")?.classList.add("hidden");
+  $("metricsSheetSelectRow")?.classList.add("hidden");
+  if ($("metricsBlockChecklist")) $("metricsBlockChecklist").innerHTML = "";
+  if ($("submitMetricsImportBtn")) {
+    $("submitMetricsImportBtn").disabled = true;
+    $("submitMetricsImportBtn").textContent = "确认导入并生成看板";
+  }
+}
+
+function setMetricsImportTab(tab) {
+  const next = tab === "file" ? "file" : "paste";
+  metricsModalState.tab = next;
+  $("metricsTabPasteBtn")?.classList.toggle("is-active", next === "paste");
+  $("metricsTabFileBtn")?.classList.toggle("is-active", next === "file");
+  $("metricsPastePane")?.classList.toggle("hidden", next !== "paste");
+  $("metricsFilePane")?.classList.toggle("hidden", next !== "file");
+  resetMetricsPreviewUI();
+  if (next === "paste") {
+    if (metricsModalState.pastedRows || (metricsModalState.pastedText || "").trim()) {
+      runMetricsImportPreview();
+    } else {
+      setTimeout(() => $("metricsPasteTextarea")?.focus(), 30);
+    }
+  } else if (metricsModalState.selectedFile) {
+    runMetricsImportPreview();
+  }
+}
+
+function openMetricsImportModal() {
+  if (!state.currentBatch?.id || !state.currentBatch?.can_edit) return;
+  clearTimeout(metricsModalState.pasteDebounceTimer);
+  metricsModalState.pastedRows = null;
+  metricsModalState.pastedText = "";
+  metricsModalState.selectedFile = null;
+  if ($("metricsPasteTextarea")) $("metricsPasteTextarea").value = "";
+  if ($("metricsSourceLabelInput")) $("metricsSourceLabelInput").value = "";
+  if ($("metricsFilePickedSub")) $("metricsFilePickedSub").textContent = "最大支持 15 MB，自动识别全部工作表与多子表区块";
+  if ($("batchMetricsFileInput")) $("batchMetricsFileInput").value = "";
+  $("clearMetricsPasteBtn")?.classList.add("hidden");
+  resetMetricsPreviewUI();
+  setMetricsImportTab("paste");
+  $("metricsImportModal")?.classList.remove("hidden");
+  setTimeout(() => $("metricsPasteTextarea")?.focus(), 40);
+}
+
+function closeMetricsImportModal() {
+  clearTimeout(metricsModalState.pasteDebounceTimer);
+  $("metricsImportModal")?.classList.add("hidden");
+}
+
+function renderMetricsBlocksForSheet(sheetObj) {
+  const listEl = $("metricsBlockChecklist");
+  const statPill = $("metricsPreviewStatPill");
+  if (!listEl || !sheetObj) return;
+
+  const blocks = sheetObj.blocks || [];
+  // Smart default: if multiple blocks and some overlap current batch items, pre-select the highest-overlap block(s); else select all
+  metricsModalState.selectedBlockIds.clear();
+  if (blocks.length > 1) {
+    const maxMatch = Math.max(...blocks.map((b) => Number(b.matched_batch_count || 0)));
+    if (maxMatch > 0) {
+      blocks.forEach((b) => {
+        if (Number(b.matched_batch_count || 0) === maxMatch) {
+          metricsModalState.selectedBlockIds.add(b.block_id);
+        }
+      });
+    } else {
+      blocks.forEach((b) => metricsModalState.selectedBlockIds.add(b.block_id));
+    }
+  } else if (blocks.length === 1) {
+    metricsModalState.selectedBlockIds.add(blocks[0].block_id);
+  }
+
+  const updateSummaryAndBtn = () => {
+    const chosen = blocks.filter((b) => metricsModalState.selectedBlockIds.has(b.block_id));
+    const sumRows = chosen.reduce((s, b) => s + Number(b.row_count || 0), 0);
+    const sumMatch = chosen.reduce((s, b) => s + Number(b.matched_batch_count || 0), 0);
+    if (statPill) {
+      statPill.textContent =
+        chosen.length > 0
+          ? `已选 ${chosen.length}/${blocks.length} 区块 · ${sumRows} 条素材${sumMatch > 0 ? `（命中本合集 ${sumMatch} 条）` : ""}`
+          : "请至少勾选 1 个数据区块";
+    }
+    if ($("submitMetricsImportBtn")) {
+      $("submitMetricsImportBtn").disabled = chosen.length === 0;
+    }
+  };
+
+  listEl.innerHTML = blocks
+    .map((b) => {
+      const checked = metricsModalState.selectedBlockIds.has(b.block_id);
+      const spendFmt =
+        b.total_spend >= 10000
+          ? `¥${(b.total_spend / 10000).toFixed(2)}万`
+          : `¥${Math.round(b.total_spend || 0).toLocaleString()}`;
+      const matchBadge =
+        b.matched_batch_count > 0
+          ? `<span class="tag tag-ok mono-num">命中本合集 ${b.matched_batch_count} 条</span>`
+          : `<span class="tag tag-neutral mono-num">未重合本合集ID</span>`;
+      return `
+      <label class="metrics-block-card ${checked ? "is-selected" : ""}" data-metrics-blk-card="${esc(b.block_id)}">
+        <input type="checkbox" data-metrics-blk-chk="${esc(b.block_id)}" ${checked ? "checked" : ""} />
+        <div class="metrics-block-info">
+          <div class="metrics-block-top">
+            <span class="metrics-block-name">${esc(b.label)} <span class="muted-small mono-num">（第 ${b.header_row_num} 行表头）</span></span>
+            <div class="metrics-block-stats">
+              <span class="tag tag-brand mono-num">${b.row_count} 条</span>
+              <span class="tag tag-neutral mono-num">消耗 ${esc(spendFmt)}</span>
+              ${matchBadge}
+            </div>
+          </div>
+          <div class="metrics-block-cols">识别列：${esc((b.matched_columns || []).join(" · "))}</div>
+        </div>
+      </label>`;
+    })
+    .join("");
+
+  listEl.querySelectorAll("[data-metrics-blk-chk]").forEach((chk) => {
+    chk.addEventListener("change", () => {
+      const bid = chk.dataset.metricsBlkChk;
+      if (chk.checked) metricsModalState.selectedBlockIds.add(bid);
+      else metricsModalState.selectedBlockIds.delete(bid);
+      chk.closest(".metrics-block-card")?.classList.toggle("is-selected", chk.checked);
+      updateSummaryAndBtn();
+    });
+  });
+
+  updateSummaryAndBtn();
+}
+
+async function runMetricsImportPreview() {
+  const batch = state.currentBatch;
+  if (!batch || !batch.id) return;
+  const seq = ++metricsModalState.previewSeq;
+  const errEl = $("metricsPreviewErr");
+  const areaEl = $("metricsPreviewArea");
+  errEl?.classList.add("hidden");
+
+  try {
+    let res;
+    if (metricsModalState.tab === "paste") {
+      const txt = ($("metricsPasteTextarea")?.value || "").trim();
+      metricsModalState.pastedText = txt;
+      if (!metricsModalState.pastedRows && !txt) {
+        resetMetricsPreviewUI();
+        return;
+      }
+      res = await fetch(`/api/batches/${encodeURIComponent(batch.id)}/metrics/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pasted_rows: metricsModalState.pastedRows,
+          pasted_text: metricsModalState.pastedRows ? "" : txt,
+        }),
+      });
+    } else {
+      const f = metricsModalState.selectedFile;
+      if (!f) {
+        resetMetricsPreviewUI();
+        return;
+      }
+      const fd = new FormData();
+      fd.append("file", f, f.name);
+      res = await fetch(`/api/batches/${encodeURIComponent(batch.id)}/metrics/preview`, {
+        method: "POST",
+        headers: DELETE_AUTH_HEADERS,
+        body: fd,
+      });
+    }
+    if (seq !== metricsModalState.previewSeq) return;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `解析预览失败 (HTTP ${res.status})`);
+
+    metricsModalState.previewData = data;
+    const sheets = data.sheets || [];
+    const defSheet = data.default_sheet || (sheets[0] && sheets[0].sheet_name) || "";
+    metricsModalState.selectedSheet = defSheet;
+
+    const sheetRow = $("metricsSheetSelectRow");
+    const sheetSel = $("metricsSheetSelect");
+    if (sheets.length > 1 && sheetRow && sheetSel) {
+      sheetSel.innerHTML = sheets
+        .map((s) => {
+          const hitTxt = s.max_matched_batch_count > 0 ? ` · 命中本合集 ${s.max_matched_batch_count} 条` : "";
+          return `<option value="${esc(s.sheet_name)}" ${s.sheet_name === defSheet ? "selected" : ""}>${esc(s.sheet_name)}（${s.total_rows} 条 / ${s.block_count} 个区块${hitTxt}）</option>`;
+        })
+        .join("");
+      sheetRow.classList.remove("hidden");
+    } else {
+      sheetRow?.classList.add("hidden");
+    }
+
+    const activeSheet = sheets.find((s) => s.sheet_name === defSheet) || sheets[0];
+    if (activeSheet) {
+      renderMetricsBlocksForSheet(activeSheet);
+      areaEl?.classList.remove("hidden");
+    }
+  } catch (err) {
+    if (seq !== metricsModalState.previewSeq) return;
+    resetMetricsPreviewUI();
+    if (errEl) {
+      errEl.textContent = err.message || "无法解析表格数据，请确认连同表头行一起复制或上传标准 .xlsx/.csv 文件。";
+      errEl.classList.remove("hidden");
+    }
+  }
+}
+
+async function submitMetricsImport() {
+  const batch = state.currentBatch;
+  if (!batch || !batch.id) return;
+  const blockIds = Array.from(metricsModalState.selectedBlockIds);
+  if (!blockIds.length) {
+    showToast("请至少勾选 1 个数据区块");
+    return;
+  }
+  const btn = $("submitMetricsImportBtn");
+  const prevTxt = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "解析对齐中…";
+  }
+  const sourceLabel = ($("metricsSourceLabelInput")?.value || "").trim();
+  try {
+    let res;
+    if (metricsModalState.tab === "paste") {
+      res = await fetch(`/api/batches/${encodeURIComponent(batch.id)}/metrics/import`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pasted_rows: metricsModalState.pastedRows,
+          pasted_text: metricsModalState.pastedRows ? "" : metricsModalState.pastedText,
+          sheet_name: metricsModalState.selectedSheet || "",
+          block_ids: blockIds,
+          source_label: sourceLabel,
+        }),
+      });
+    } else {
+      const f = metricsModalState.selectedFile;
+      if (!f) throw new Error("请先选择表格文件");
+      const fd = new FormData();
+      fd.append("file", f, f.name);
+      if (metricsModalState.selectedSheet) fd.append("sheet_name", metricsModalState.selectedSheet);
+      fd.append("block_ids", JSON.stringify(blockIds));
+      if (sourceLabel) fd.append("source_label", sourceLabel);
+      res = await fetch(`/api/batches/${encodeURIComponent(batch.id)}/metrics/import`, {
+        method: "POST",
+        headers: DELETE_AUTH_HEADERS,
+        body: fd,
+      });
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `导入失败 (HTTP ${res.status})`);
+    closeMetricsImportModal();
+    if (data.batch) {
+      state.currentBatch = data.batch;
+      state.batchPerfMode = "ex_whale";
+      state.batchPerfSort = "spend";
+      state.batchPerfFilter = "all";
+      renderBatchView(data.batch);
+      $("batchPerfSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      const d = data.batch.perf_dashboard;
+      showToast(
+        d
+          ? `已导入「${d.filename}」：共 ${d.total_rows} 条，自动命中本合集 ${d.matched_items_count}/${d.batch_total_count} 条并识别 ${d.whale_count} 条大R预警`
+          : "投放数据导入成功"
+      );
+    }
+  } catch (err) {
+    showToast(`导入投放数据失败：${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = metricsModalState.selectedBlockIds.size === 0;
+      btn.textContent = prevTxt || "确认导入并生成看板";
+    }
+  }
+}
+
+async function clearBatchMetrics(batchId) {
+  if (!batchId) return;
+  if (!confirm("确认清除当前合集已导入的投放数据表？（不影响已拆解的视频记录）")) return;
+  try {
+    const res = await fetch(`/api/batches/${encodeURIComponent(batchId)}/metrics`, {
+      method: "DELETE",
+      headers: DELETE_AUTH_HEADERS,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `清除失败 (HTTP ${res.status})`);
+    if (data.batch) {
+      state.currentBatch = data.batch;
+      state.batchPerfSort = "default";
+      state.batchPerfFilter = "all";
+      renderBatchView(data.batch);
+      showToast("已清除本合集的投放数据表");
+    }
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function bindBatchCardButtons(grid, batch, weeklyMap) {
+  const items = batch.items || [];
 
   grid.querySelectorAll(".batch-quick-win-btn").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -5308,30 +7199,76 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
 
 async function retryBatchFailedItems(batchId, itemIds = []) {
   if (!batchId) return;
-  const extConnected = Boolean(state.extReady || getExtVersion());
+  const extSupportsZeus = isExtZeusReady();
   const curItems = state.currentBatch?.id === batchId ? state.currentBatch.items || [] : [];
-  const targets = curItems.filter(
+  const batchSource = normalizeAssetSource(state.currentBatch?.asset_source || "auto");
+  const effectiveClientHasExt = extSupportsZeus;
+  const failedTargets = curItems.filter(
     (it) => it.status === "failed" && (!itemIds.length || itemIds.includes(it.item_id))
   );
-  const allNeedMkt = targets.length > 0 && targets.every((it) => !isDouyinText(it.raw_query || ""));
-  if (allNeedMkt && !extConnected && !state.mktHostLoggedIn) {
-    showToast("当前页未连上 MKT 伴侣 v1.2.2，请先升级/刷新扩展并刷新本页使顶栏变绿后再点重试");
+  const pendingTargets = itemIds.length ? [] : curItems.filter((it) => it.status === "pending_ext");
+  const allTargets = failedTargets.length ? failedTargets : pendingTargets;
+  const allNeedBackend = allTargets.length > 0 && allTargets.every((it) => !isDouyinText(it.raw_query || ""));
+  const hostReady =
+    batchSource === "zeus"
+      ? state.zeusHostLoggedIn
+      : batchSource === "mkt"
+      ? state.mktHostLoggedIn
+      : state.mktHostLoggedIn || state.zeusHostLoggedIn;
+  if (allNeedBackend && !effectiveClientHasExt && !hostReady) {
+    showToast("当前页未连上双后台伴侣 v1.2.6，请先升级/刷新扩展并刷新本页使顶栏变绿后再点重试");
     $("extStatusBtn")?.click();
     return;
   }
 
   try {
+    if (batchSource === "mkt" || batchSource === "zeus") {
+      __extAuthPausedMap.delete(batchSource);
+    } else {
+      __extAuthPausedMap.clear();
+    }
+    await resetExtensionAuthCircuit(batchSource);
+
+    // If there are NO failed items and only stranded pending_ext items, resume pumping directly without calling /retry-failed (which returns 400 when failed_count === 0)
+    if (failedTargets.length === 0 && pendingTargets.length > 0) {
+      markBatchInitiatedInThisTab(batchId);
+      let freshBatch = state.currentBatch;
+      try {
+        const dr = await fetch(`/api/batches/${encodeURIComponent(batchId)}`);
+        if (dr.ok) {
+          const dd = await dr.json();
+          if (dd && dd.batch) freshBatch = dd.batch;
+        }
+      } catch {
+        // fallback to currentBatch
+      }
+      if (freshBatch) {
+        if (freshBatch.overall_status === "running" || freshBatch.trend_status === "generating") {
+          __watchedBatchIds.add(freshBatch.id);
+          ensureBatchWatcherLoop();
+        }
+        renderBatchView(freshBatch);
+        if (freshBatch.pending_ext_count > 0) {
+          pumpBatchExtensionItems(freshBatch);
+        }
+        showToast(`已在当前页接管并继续拉取 ${freshBatch.pending_ext_count || pendingTargets.length} 条待处理素材…`);
+      }
+      return;
+    }
+
     const res = await fetch(`/api/batches/${encodeURIComponent(batchId)}/retry-failed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         item_ids: itemIds,
-        client_has_ext: extConnected,
+        asset_source: batchSource,
+        client_has_ext: effectiveClientHasExt,
       }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "重试失败");
     const batch = data.batch;
+    markBatchInitiatedInThisTab(batch.id);
     if (batch.overall_status === "running" || batch.trend_status === "generating") {
       __watchedBatchIds.add(batch.id);
       ensureBatchWatcherLoop();
@@ -5339,6 +7276,12 @@ async function retryBatchFailedItems(batchId, itemIds = []) {
     loadHomeBatches();
     renderBatchView(batch);
     if (batch.pending_ext_count > 0) {
+      if (batchSource === "mkt" || batchSource === "zeus") {
+        __extAuthPausedMap.delete(batchSource);
+      } else {
+        __extAuthPausedMap.clear();
+      }
+      await resetExtensionAuthCircuit(batchSource);
       pumpBatchExtensionItems(batch);
     }
     showToast(`已重新启动 ${data.retried_count} 条未成功素材，正在后台并发处理…`);
@@ -5520,7 +7463,8 @@ async function openLibraryView(defaultTab = "assets", updateHash = true) {
   }
 
   try {
-    const r = await fetch("/api/library");
+    const sc = state.libScope || "all";
+    const r = await fetch(`/api/library?scope=${encodeURIComponent(sc)}`);
     if (navSeq !== __viewNavSeq) return;
     if (!r.ok) throw new Error("加载好素材资产库失败");
     const data = await r.json();
@@ -5712,19 +7656,27 @@ function renderLibraryAssets() {
       <div class="batch-item-thumb-wrap">
         ${a.thumb_url ? `<img src="${esc(a.thumb_url)}" alt="" loading="lazy" />` : svgIcon("video", 24)}
         <div class="batch-item-badges">
-          <button type="button" class="lib-star-badge-btn ${a.starred ? "is-starred" : ""}" data-star-rec-id="${esc(a.id)}" data-cur-star="${a.starred ? "1" : "0"}" title="标为团队星标好素材">
-            <span>${a.starred ? "★ 标杆好素材" : "☆ 标星"}</span>
-          </button>
+          ${
+            a.can_edit
+              ? `<button type="button" class="lib-star-badge-btn ${a.starred ? "is-starred" : ""}" data-star-rec-id="${esc(a.id)}" data-cur-star="${a.starred ? "1" : "0"}" title="标为团队星标好素材"><span>${a.starred ? "★ 标杆好素材" : "☆ 标星"}</span></button>`
+              : a.starred
+              ? `<span class="batch-status-pill is-cached">★ 标杆好素材</span>`
+              : `<span class="batch-status-pill">${esc(a.visibility_label || "共享")}</span>`
+          }
           <span class="batch-status-pill mono-num">${esc(a.duration ? `${a.duration}s` : "")}${a.orientation ? ` ${esc(a.orientation)}` : ""}</span>
         </div>
       </div>
       <div class="batch-item-body">
         <div class="batch-item-title" title="${esc(a.title)}">${esc(a.title)}</div>
-        <div class="batch-item-meta mono-num">${esc(idMeta)}</div>
+        <div class="batch-item-meta mono-num">${esc(idMeta)}${a.owner_name ? ` · ${esc(a.owner_name)}` : ""}</div>
         ${batchPills ? `<div class="lib-asset-batches">${batchPills}</div>` : ""}
         <div class="batch-item-hook">${esc(a.hook_preview || a.flow_preview || "点击查看完整分镜拆解")}</div>
         <div class="batch-item-foot">
-          <select class="inline-cat-select lib-card-cat-sel" data-cat-rec-id="${esc(a.id)}" aria-label="归档分类" title="调整该素材归档分类">${catOpts}</select>
+          ${
+            a.can_edit
+              ? `<select class="inline-cat-select lib-card-cat-sel" data-cat-rec-id="${esc(a.id)}" aria-label="归档分类" title="调整该素材归档分类">${catOpts}</select>`
+              : `<span class="tag tag-neutral">${esc(a.archive_category || "已归档")}</span>`
+          }
           <div class="batch-item-foot-actions">
             <button type="button" class="mini-btn lib-quick-win-btn" data-lib-quick-id="${esc(a.id)}" title="弹出可移动速览小窗，不跳页看原片与剧情">小窗速览</button>
             <button type="button" class="mini-btn lib-copy-brief-btn" data-lib-copy-id="${esc(a.id)}" title="复制该条 3 列周报行">复制行</button>
@@ -5877,6 +7829,9 @@ function renderLibraryBatches() {
     return;
   }
 
+  const libBatchById = new Map();
+  filtered.forEach((b) => libBatchById.set(b.id, b));
+
   const renderBatchCard = (b) => {
     const thumbs = (b.thumbs || []).slice(0, 4);
     const thumbCells = [];
@@ -5886,16 +7841,29 @@ function renderLibraryBatches() {
     }
     const statusCls = b.overall_status === "running" ? "tag-brand" : b.overall_status === "completed" ? "tag-ok" : "tag-warn";
     const statusTxt = `${b.completed_count}/${b.total_count} 条`;
+    const visCls = b.visibility === "private" ? "is-private" : b.visibility === "team" ? "is-team" : "is-public";
+    const visLbl = b.visibility_label || "全组公开";
+    const visPillHtml = b.can_edit
+      ? `<button type="button" class="vis-pill ${visCls} is-editable" data-lib-vis-batch="${esc(b.id)}" title="点击修改可见权限（仅自己 / 组内分享 / 全组公开）"><span>${esc(visLbl)}</span><svg class="vis-pill-caret" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg></button>`
+      : `<span class="vis-pill ${visCls}">${esc(visLbl)}</span>`;
     return `
     <div class="batch-home-card" data-lib-open-batch="${esc(b.id)}" role="button" tabindex="0">
       <div class="batch-home-top">
-        <div class="batch-home-name-wrap">
-          <span class="batch-home-name" title="${esc(b.name)}">${esc(b.name)}</span>
-          <button type="button" class="batch-card-rename-btn" data-lib-rename-batch="${esc(b.id)}" data-lib-rename-name="${esc(b.name)}" title="重命名该复盘合集">重命名</button>
+        <div class="batch-home-name" title="${esc(b.name)}">${esc(b.name)}</div>
+        <div class="batch-home-status-row">
+          <span class="tag ${statusCls} mono-num">${esc(statusTxt)}</span>
+          ${
+            b.can_edit
+              ? `<div class="batch-card-inline-btns">
+                  <button type="button" class="batch-card-rename-btn" data-lib-vis-batch="${esc(b.id)}" title="调整可见权限">改权限</button>
+                  <button type="button" class="batch-card-rename-btn" data-lib-rename-batch="${esc(b.id)}" data-lib-rename-name="${esc(b.name)}" title="重命名该复盘合集">重命名</button>
+                </div>`
+              : ""
+          }
         </div>
-        <span class="tag ${statusCls} mono-num">${esc(statusTxt)}</span>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        ${visPillHtml}
         <span class="tag tag-neutral">${esc(b.category || "周会复盘")}</span>
         ${b.pinned ? `<span class="tag tag-warn">已置顶</span>` : ""}
         <span class="muted-small mono-num" style="margin-left:auto;">${esc((b.created_at || "").slice(0, 10))}</span>
@@ -5909,7 +7877,7 @@ function renderLibraryBatches() {
       <div class="batch-home-meta">
         <span>缓存直调 ${b.cached_count} 条</span>
         <div class="lib-batch-card-actions">
-          <button type="button" class="mini-btn" data-lib-pin-batch="${esc(b.id)}" data-cur-pin="${b.pinned ? "1" : "0"}">${b.pinned ? "取消置顶" : "置顶"}</button>
+          ${b.can_edit ? `<button type="button" class="mini-btn" data-lib-pin-batch="${esc(b.id)}" data-cur-pin="${b.pinned ? "1" : "0"}">${b.pinned ? "取消置顶" : "置顶"}</button>` : ""}
           <button type="button" class="mini-btn" data-lib-link-batch="${esc(b.id)}">复制链接</button>
         </div>
       </div>
@@ -5948,6 +7916,14 @@ function renderLibraryBatches() {
     card.addEventListener("click", (e) => {
       if (e.target.closest("button")) return;
       openBatchView(card.dataset.libOpenBatch);
+    });
+  });
+
+  container.querySelectorAll("[data-lib-vis-batch]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const target = libBatchById.get(btn.dataset.libVisBatch);
+      if (target) openVisibilityModal("batch", target);
     });
   });
 
@@ -6304,13 +8280,14 @@ async function openQuickInspectWin(recordId, ctx = {}) {
   const vid = $("qiVideo");
   const img = $("qiImage");
   const emptyBox = $("qiMediaEmpty");
-  if (media.video_url) {
+  const safeQiVidUrl = safeMediaPlayUrl(media.video_url);
+  if (safeQiVidUrl) {
     emptyBox?.classList.add("hidden");
     img.classList.add("hidden");
     vid.classList.remove("hidden");
     vid.poster = frames[0] ? frames[0].url : "";
-    vid.dataset.srcUrl = media.video_url;
-    vid.src = media.video_url;
+    vid.dataset.srcUrl = safeQiVidUrl;
+    vid.src = safeQiVidUrl;
     vid.load();
   } else if (frames[0] && frames[0].url) {
     stopQuickInspectVideo();
@@ -6377,17 +8354,698 @@ async function openQuickInspectWin(recordId, ctx = {}) {
 }
 
 /* ============================================================
+ * Multi-User Auth, Visibility Switcher & Admin Team/Storage UI
+ * ============================================================ */
+let __authModalTab = "login";
+let __pendingLoadFromHash = null;
+
+function renderTeamCheckboxes(container, selectedCodes = []) {
+  if (!container) return;
+  const sel = new Set(Array.isArray(selectedCodes) ? selectedCodes : []);
+  if (!sel.size && state.currentUser?.team_group) {
+    sel.add(state.currentUser.team_group);
+  }
+  const teams = Array.isArray(state.teams) && state.teams.length ? state.teams : [];
+  container.innerHTML =
+    `<span class="muted-small" style="margin-right:2px;">勾选可见小组：</span>` +
+    teams
+      .map(
+        (t) => `
+      <label class="vis-team-check-pill">
+        <input type="checkbox" value="${esc(t.code)}" ${sel.has(t.code) ? "checked" : ""} />
+        <span>${esc(t.label)}</span>
+      </label>`
+      )
+      .join("");
+}
+
+function getCheckedTeamsFromContainer(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll('input[type="checkbox"]:checked'))
+    .map((el) => String(el.value || "").trim())
+    .filter(Boolean);
+}
+
+function setBatchCreateVisibility(mode) {
+  const m = mode === "public" || mode === "team" ? mode : "private";
+  state.batchCreateVis = m;
+  document.querySelectorAll("[data-batch-vis]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.batchVis === m);
+  });
+  const teamBox = $("batchVisTeamChecks");
+  if (teamBox) {
+    if (m === "team") {
+      renderTeamCheckboxes(teamBox, [state.currentUser?.team_group || "creative"]);
+      teamBox.classList.remove("hidden");
+    } else {
+      teamBox.classList.add("hidden");
+    }
+  }
+}
+
+function openVisibilityModal(kind, entity) {
+  if (!entity || !entity.id || entity.can_edit === false) return;
+  state.visModalTarget = { kind: kind === "record" ? "record" : "batch", entity };
+  const m = entity.visibility === "public" || entity.visibility === "team" ? entity.visibility : "private";
+  state.visModalMode = m;
+  if ($("batchVisModalTitle")) {
+    const labelName = String(entity.name || entity.title || "").trim();
+    const shortName = labelName ? ` · ${labelName.length > 22 ? labelName.slice(0, 22) + "…" : labelName}` : "";
+    $("batchVisModalTitle").textContent = (kind === "record" ? "调整单条素材可见范围" : "调整合集可见范围") + shortName;
+  }
+  document.querySelectorAll("[data-vis-modal]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.visModal === m);
+  });
+  const teamBox = $("visModalTeamChecks");
+  if (teamBox) {
+    renderTeamCheckboxes(
+      teamBox,
+      entity.visible_teams && entity.visible_teams.length
+        ? entity.visible_teams
+        : [entity.owner_team || state.currentUser?.team_group || "creative"]
+    );
+    teamBox.classList.toggle("hidden", m !== "team");
+  }
+  $("batchVisModal")?.classList.remove("hidden");
+}
+
+function openBatchVisModal(batch) {
+  openVisibilityModal("batch", batch);
+}
+
+function setVisModalMode(mode) {
+  const m = mode === "public" || mode === "team" ? mode : "private";
+  state.visModalMode = m;
+  document.querySelectorAll("[data-vis-modal]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.visModal === m);
+  });
+  $("visModalTeamChecks")?.classList.toggle("hidden", m !== "team");
+}
+
+async function saveBatchVisibilitySettings() {
+  const target = state.visModalTarget || (state.currentBatch?.id ? { kind: "batch", entity: state.currentBatch } : null);
+  if (!target || !target.entity?.id) return;
+  const vis = state.visModalMode || "private";
+  const teams = vis === "team" ? getCheckedTeamsFromContainer($("visModalTeamChecks")) : [];
+  if (vis === "team" && !teams.length) {
+    showToast("组内分享请至少勾选 1 个可见小组");
+    return;
+  }
+  const btn = $("saveBatchVisModalBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const endpoint =
+      target.kind === "record"
+        ? `/api/history/${encodeURIComponent(target.entity.id)}/organize`
+        : `/api/batches/${encodeURIComponent(target.entity.id)}`;
+    const r = await fetch(endpoint, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ visibility: vis, visible_teams: teams }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || "保存权限失败");
+    if (target.kind === "record") {
+      $("batchVisModal")?.classList.add("hidden");
+      if (state.currentRecord?.id === target.entity.id) {
+        state.currentRecord.visibility = d.visibility;
+        state.currentRecord.visible_teams = d.visible_teams || [];
+        state.currentRecord.visibility_label = d.visibility_label;
+        if (d.owner_user_id !== undefined) state.currentRecord.owner_user_id = d.owner_user_id;
+        if (d.owner_name !== undefined) state.currentRecord.owner_name = d.owner_name;
+        if (d.owner_team !== undefined) state.currentRecord.owner_team = d.owner_team;
+        if (d.owner_team_label !== undefined) state.currentRecord.owner_team_label = d.owner_team_label;
+        if (!$("reportSection")?.classList.contains("hidden")) {
+          renderReport(state.currentRecord);
+        }
+      }
+      loadHomeRecentHistory();
+      if (!$("libraryViewSection")?.classList.contains("hidden")) {
+        openLibraryView(libState.activeTab || "assets", false);
+      }
+    } else {
+      $("batchVisModal")?.classList.add("hidden");
+      if (state.currentBatch?.id === target.entity.id) {
+        state.currentBatch.visibility = d.visibility;
+        state.currentBatch.visible_teams = d.visible_teams || [];
+        state.currentBatch.visibility_label = d.visibility_label;
+        if (d.owner_user_id !== undefined) state.currentBatch.owner_user_id = d.owner_user_id;
+        if (d.owner_name !== undefined) state.currentBatch.owner_name = d.owner_name;
+        if (d.owner_team !== undefined) state.currentBatch.owner_team = d.owner_team;
+        if (d.owner_team_label !== undefined) state.currentBatch.owner_team_label = d.owner_team_label;
+        if (!$("batchViewSection")?.classList.contains("hidden")) {
+          renderBatchView(state.currentBatch);
+        }
+      }
+      loadHomeBatches();
+      if (!$("libraryViewSection")?.classList.contains("hidden")) {
+        openLibraryView(libState.activeTab || "batches", false);
+      }
+      if (!$("batchesDrawer")?.classList.contains("hidden")) {
+        openBatchesDrawer();
+      }
+    }
+    showToast(`已更新为「${d.visibility_label}」`);
+  } catch (err) {
+    showToast("更新失败：" + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function showAuthGateModal(tab = "login") {
+  __authModalTab = tab === "register" ? "register" : "login";
+  const isReg = __authModalTab === "register";
+  const needBootstrap = isReg && !state.hasAdmin && Boolean(state.requiresBootstrapToken);
+  const showInvite = isReg && Boolean(state.hasAdmin);
+  $("authTabLoginBtn")?.classList.toggle("is-active", !isReg);
+  $("authTabRegBtn")?.classList.toggle("is-active", isReg);
+  $("authTeamRow")?.classList.toggle("hidden", !isReg);
+  $("authFirstAdminHint")?.classList.toggle("hidden", !(isReg && !state.hasAdmin));
+  $("authBootstrapRow")?.classList.toggle("hidden", !needBootstrap);
+  $("authInviteRow")?.classList.toggle("hidden", !showInvite);
+  if ($("authSubmitBtn")) {
+    $("authSubmitBtn").textContent = isReg
+      ? !state.hasAdmin
+        ? "创建管理员账号并进入"
+        : "提交注册"
+      : "登录工作台";
+  }
+  if ($("authPasswordInput")) {
+    $("authPasswordInput").autocomplete = isReg ? "new-password" : "current-password";
+  }
+  $("authFormInfo")?.classList.add("hidden");
+  $("authFormErr")?.classList.add("hidden");
+  $("authGateModal")?.classList.remove("hidden");
+  setTimeout(() => $("authUsernameInput")?.focus(), 40);
+}
+
+function applyAuthUiState() {
+  const u = state.currentUser;
+  const chip = $("userProfileBtn");
+  const setBtn = $("settingsBtn");
+  if (u) {
+    $("authGateModal")?.classList.add("hidden");
+    if (chip) {
+      chip.classList.remove("hidden");
+      if ($("userProfileAvatar")) $("userProfileAvatar").textContent = String(u.display_name || u.username || "我").slice(0, 1);
+      if ($("userProfileName")) $("userProfileName").textContent = u.display_name || u.username;
+      if ($("userProfileTeam")) $("userProfileTeam").textContent = u.role === "admin" ? `${u.team_label} · 管理员` : u.team_label;
+    }
+    if (setBtn) setBtn.classList.toggle("hidden", !state.isAdmin);
+    ensureExtToken();
+  } else {
+    chip?.classList.add("hidden");
+    setBtn?.classList.add("hidden");
+    state.extToken = "";
+    state.extTokenExp = 0;
+    showAuthGateModal(state.hasAnyUser ? "login" : "register");
+  }
+}
+
+async function handleAuthFormSubmit(e) {
+  e.preventDefault();
+  const username = ($("authUsernameInput")?.value || "").trim();
+  const password = $("authPasswordInput")?.value || "";
+  const team_group = $("authTeamSelect")?.value || "creative";
+  const invite_code = ($("authInviteCodeInput")?.value || "").trim();
+  const bootstrap_token = ($("authBootstrapTokenInput")?.value || "").trim();
+  const errEl = $("authFormErr");
+  const infoEl = $("authFormInfo");
+  const btn = $("authSubmitBtn");
+  if (errEl) errEl.classList.add("hidden");
+  if (infoEl) infoEl.classList.add("hidden");
+  if (btn) btn.disabled = true;
+  try {
+    const endpoint = __authModalTab === "register" ? "/api/auth/register" : "/api/auth/login";
+    const body =
+      __authModalTab === "register"
+        ? { username, team_group, password, invite_code, bootstrap_token }
+        : { username, password };
+    const r = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "登录/注册失败");
+    if ($("authPasswordInput")) $("authPasswordInput").value = "";
+    if ($("authBootstrapTokenInput")) $("authBootstrapTokenInput").value = "";
+    if (d.pending_approval) {
+      if (infoEl) {
+        infoEl.textContent =
+          d.message || "账号已提交注册，请联系管理员审批启用后登录。";
+        infoEl.classList.remove("hidden");
+      }
+      showToast("注册申请已提交，等待管理员审批启用");
+      return;
+    }
+    await loadMeta();
+    loadHomeBatches();
+    loadHomeRecentHistory();
+    if (typeof __pendingLoadFromHash === "function") {
+      __pendingLoadFromHash();
+    }
+    showToast(`欢迎回来，${d.user.display_name}（${d.user.team_label}）`);
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function openAccountModal(defaultTab = "profile") {
+  if (!state.currentUser) {
+    showAuthGateModal("login");
+    return;
+  }
+  const u = state.currentUser;
+  if ($("accProfileSummary")) {
+    $("accProfileSummary").innerHTML = `
+      <div>
+        <div style="font-size:15px;font-weight:700;color:var(--ink-1);">${esc(u.display_name)} <span class="tag tag-brand" style="margin-left:6px;">${esc(u.team_label)}</span> ${u.role === "admin" ? `<span class="tag tag-ok">管理员</span>` : ""}</div>
+        <div class="muted-small" style="margin-top:4px;">登录账号：${esc(u.username)} · 上次登录：${esc(u.last_login_at || "刚刚")}</div>
+      </div>`;
+  }
+  $("accTabAdminBtn")?.classList.toggle("hidden", !state.isAdmin);
+  switchAccountModalTab(defaultTab === "admin" && state.isAdmin ? "admin" : "profile");
+  $("accountModal")?.classList.remove("hidden");
+}
+
+function switchAccountModalTab(tab) {
+  const isAdminTab = tab === "admin" && state.isAdmin;
+  $("accTabProfileBtn")?.classList.toggle("is-active", !isAdminTab);
+  $("accTabAdminBtn")?.classList.toggle("is-active", isAdminTab);
+  $("accProfilePane")?.classList.toggle("hidden", isAdminTab);
+  $("accAdminPane")?.classList.toggle("hidden", !isAdminTab);
+  if (isAdminTab) {
+    loadAdminDashboardData();
+  }
+}
+
+async function loadAdminDashboardData() {
+  if (!state.isAdmin) return;
+  try {
+    const [uRes, sRes] = await Promise.all([fetch("/api/admin/users"), fetch("/api/admin/storage")]);
+    if (sRes.ok) {
+      const sd = await sRes.json();
+      renderAdminStorageStats(sd.storage);
+    }
+    if (uRes.ok) {
+      const ud = await uRes.json();
+      renderAdminInviteCodes(ud.invite_codes || {});
+      renderAdminUsersTable(ud.users || []);
+    }
+  } catch (err) {
+    showToast("加载管理数据失败：" + err.message);
+  }
+}
+
+function renderAdminInviteCodes(codesMap) {
+  const wrap = $("adminInviteCodesWrap");
+  if (!wrap) return;
+  const teams = Array.isArray(state.teams) && state.teams.length ? state.teams : [];
+  wrap.innerHTML = teams
+    .map((t) => {
+      const code = String((codesMap && codesMap[t.code]) || "");
+      return `
+      <div class="admin-invite-card">
+        <div>
+          <div class="admin-invite-team">${esc(t.label)}</div>
+          <div class="admin-invite-code mono-num">${esc(code || "-")}</div>
+        </div>
+        <div class="admin-invite-actions">
+          <button type="button" class="mini-btn" data-copy-invite="${esc(code)}" data-copy-team="${esc(t.label)}">复制</button>
+          <button type="button" class="mini-btn" data-rotate-invite="${esc(t.code)}" data-rotate-team="${esc(t.label)}">重置</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+  wrap.querySelectorAll("[data-copy-invite]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const c = btn.dataset.copyInvite || "";
+      if (c) copyText(c, `已复制「${btn.dataset.copyTeam}」邀请码：${c}`);
+    });
+  });
+  wrap.querySelectorAll("[data-rotate-invite]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        const r = await fetch("/api/admin/invite-codes/rotate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ team_group: btn.dataset.rotateInvite }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || "重置失败");
+        renderAdminInviteCodes(d.invite_codes || {});
+        showToast(`已生成「${btn.dataset.rotateTeam}」新邀请码：${d.code}`);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+function renderAdminStorageStats(st) {
+  const box = $("adminStorageGrid");
+  if (!box || !st) return;
+  box.innerHTML = `
+    <div class="admin-stat-box"><div class="admin-stat-k">主机磁盘空余</div><div class="admin-stat-v mono-num">${esc(st.disk_free_gb)} GB</div></div>
+    <div class="admin-stat-box"><div class="admin-stat-k">SQLite 留存记录 / 合集</div><div class="admin-stat-v mono-num">${esc(st.records_count)} 条 / ${esc(st.batches_count)} 组</div></div>
+    <div class="admin-stat-box"><div class="admin-stat-k">活跃成员数</div><div class="admin-stat-v mono-num">${esc(st.active_users_count)} 人</div></div>
+    <div class="admin-stat-box"><div class="admin-stat-k">MP4 原片缓存</div><div class="admin-stat-v mono-num">${esc(st.uploads_mb)} MB (${esc(st.uploads_files_count)} 个)</div></div>
+    <div class="admin-stat-box"><div class="admin-stat-k">关键帧永久库</div><div class="admin-stat-v mono-num">${esc(st.frames_mb)} MB</div></div>
+    <div class="admin-stat-box"><div class="admin-stat-k">数据库体积 (WAL)</div><div class="admin-stat-v mono-num">${esc(st.db_mb)} MB</div></div>`;
+}
+
+function renderAdminUsersTable(users) {
+  const wrap = $("adminUsersTableWrap");
+  if ($("adminUsersCountTag")) $("adminUsersCountTag").textContent = `${users.length} 人`;
+  if (!wrap) return;
+  if (!users.length) {
+    wrap.innerHTML = `<div class="muted-small" style="padding:14px;">暂无成员</div>`;
+    return;
+  }
+  const teamOpts = (selected) =>
+    (state.teams || [])
+      .map((t) => `<option value="${esc(t.code)}" ${t.code === selected ? "selected" : ""}>${esc(t.label)}</option>`)
+      .join("");
+  wrap.innerHTML = `
+    <table class="admin-users-table">
+      <thead>
+        <tr>
+          <th>姓名 / 账号</th>
+          <th>所属小组</th>
+          <th>角色</th>
+          <th>数据量</th>
+          <th>状态 / 操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${users
+          .map(
+            (u) => `
+          <tr>
+            <td><strong>${esc(u.display_name)}</strong>${u.is_active ? "" : ` <span class="tag tag-warn">待审批</span>`}<div class="muted-small">${esc(u.username)}</div></td>
+            <td><select class="admin-inline-select" data-adm-team="${esc(u.id)}">${teamOpts(u.team_group)}</select></td>
+            <td>
+              <select class="admin-inline-select" data-adm-role="${esc(u.id)}" ${u.id === state.currentUser?.id ? "disabled" : ""}>
+                <option value="member" ${u.role !== "admin" ? "selected" : ""}>组员</option>
+                <option value="admin" ${u.role === "admin" ? "selected" : ""}>管理员</option>
+              </select>
+            </td>
+            <td class="mono-num">${esc(u.records_count || 0)} 条 / ${esc(u.batches_count || 0)} 合集</td>
+            <td>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <button type="button" class="mini-btn" data-adm-reset="${esc(u.id)}" data-adm-name="${esc(u.display_name)}">重置密码</button>
+                ${
+                  u.id !== state.currentUser?.id
+                    ? `<button type="button" class="mini-btn" data-adm-toggle="${esc(u.id)}" data-adm-active="${u.is_active ? "1" : "0"}">${u.is_active ? "停用" : "批准启用"}</button>`
+                    : `<span class="tag tag-ok">当前账号</span>`
+                }
+              </div>
+            </td>
+          </tr>`
+          )
+          .join("")}
+      </tbody>
+    </table>`;
+
+  const patchUser = async (uid, payload, msg) => {
+    const r = await fetch(`/api/admin/users/${encodeURIComponent(uid)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      showToast(d.detail || "操作失败");
+      loadAdminDashboardData();
+      return;
+    }
+    showToast(msg || "已更新成员信息");
+    loadAdminDashboardData();
+  };
+
+  wrap.querySelectorAll("[data-adm-team]").forEach((sel) => {
+    sel.addEventListener("change", () => patchUser(sel.dataset.admTeam, { team_group: sel.value }, "已调整所属小组"));
+  });
+  wrap.querySelectorAll("[data-adm-role]").forEach((sel) => {
+    sel.addEventListener("change", () => patchUser(sel.dataset.admRole, { role: sel.value }, "已更新成员角色"));
+  });
+  wrap.querySelectorAll("[data-adm-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextActive = btn.dataset.admActive !== "1";
+      patchUser(btn.dataset.admToggle, { is_active: nextActive }, nextActive ? "已重新启用该账号" : "已停用该账号");
+    });
+  });
+  wrap.querySelectorAll("[data-adm-reset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const np = prompt(`请输入「${btn.dataset.admName}」的新密码（至少 6 位）：`);
+      if (!np) return;
+      if (np.length < 6) {
+        showToast("密码至少需要 6 位");
+        return;
+      }
+      patchUser(btn.dataset.admReset, { reset_password: np }, `已重置「${btn.dataset.admName}」的密码`);
+    });
+  });
+}
+
+/* ============================================================
  * Bootstrap & Event Binding
  * ============================================================ */
 window.addEventListener("scroll", hideBatchMatHoverPop, { passive: true });
 window.addEventListener("DOMContentLoaded", () => {
   initThemeToggle();
   initActionDropdowns();
-  loadMeta();
-  loadHomeBatches();
-  loadHomeRecentHistory();
+  const syncAssetSourceFromSelect = () => {
+    const val = ($("assetSourceSelect")?.value || "").trim().toLowerCase();
+    state.assetSource = val === "mkt" || val === "zeus" ? val : "";
+  };
+  syncAssetSourceFromSelect();
+  window.addEventListener("pageshow", () => {
+    syncAssetSourceFromSelect();
+    syncContentModeHint();
+  });
+  loadMeta().then(() => {
+    if (state.currentUser) {
+      loadHomeBatches();
+      loadHomeRecentHistory();
+    }
+  });
   initFloatingVideoControls();
   initQuickInspectControls();
+
+  // Auth Gate, Account, Admin & Visibility Modal bindings
+  $("authTabLoginBtn")?.addEventListener("click", () => showAuthGateModal("login"));
+  $("authTabRegBtn")?.addEventListener("click", () => showAuthGateModal("register"));
+  $("authForm")?.addEventListener("submit", handleAuthFormSubmit);
+  $("userProfileBtn")?.addEventListener("click", () => openAccountModal("profile"));
+  $("closeAccountModalBtn")?.addEventListener("click", () => $("accountModal")?.classList.add("hidden"));
+  $("accountModal")?.addEventListener("click", (e) => {
+    if (e.target === $("accountModal")) $("accountModal").classList.add("hidden");
+  });
+  $("accTabProfileBtn")?.addEventListener("click", () => switchAccountModalTab("profile"));
+  $("accTabAdminBtn")?.addEventListener("click", () => switchAccountModalTab("admin"));
+  $("changePwdForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const old_password = $("oldPwdInput")?.value || "";
+    const new_password = $("newPwdInput")?.value || "";
+    const r = await fetch("/api/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ old_password, new_password }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      showToast(d.detail || "修改密码失败");
+      return;
+    }
+    if ($("oldPwdInput")) $("oldPwdInput").value = "";
+    if ($("newPwdInput")) $("newPwdInput").value = "";
+    // P2-1: Password change bumps server token_version; immediately refresh & re-sync ext_token!
+    state.extToken = "";
+    state.extTokenExp = 0;
+    ensureExtToken();
+    showToast("密码已更新，伴侣凭证已自动刷新");
+  });
+  $("logoutBtn")?.addEventListener("click", async () => {
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    }).catch(() => {});
+    // P2-3/P2-5: Complete client-side session/cache/timer/video/DOM/nav-seq/extension-token wipe on logout!
+    __viewNavSeq++;
+    window.postMessage({ type: "XJ_EXT_CLEAR_TOKEN" }, window.location.origin);
+    stopJobTimers();
+    if (__batchWatchTimer) {
+      clearInterval(__batchWatchTimer);
+      __batchWatchTimer = null;
+    }
+    if (typeof __libAssetSearchTimer !== "undefined" && __libAssetSearchTimer) {
+      clearTimeout(__libAssetSearchTimer);
+      __libAssetSearchTimer = null;
+    }
+    __watchedBatchIds.clear();
+    clearInitiatedBatchIdsInThisTab();
+    __notifiedBatchKeys.clear();
+    __batchDoneBannerTargetId = null;
+    __extGlobalQueue.length = 0;
+    __extFetchingItemKeys.clear();
+    __extAuthPausedMap.clear();
+    for (const [, req] of pendingExtRequests.entries()) {
+      try {
+        req.resolve({ ok: false, error: "已退出登录，扩展拉片请求已取消" });
+      } catch {
+        // ignore
+      }
+    }
+    pendingExtRequests.clear();
+    for (const [, cb] of pendingExtAuthResets.entries()) {
+      try {
+        cb(false);
+      } catch {
+        // ignore
+      }
+    }
+    pendingExtAuthResets.clear();
+    pendingExtOpenPageReqs.clear();
+    __quickRecordCache.clear();
+    clearSelectedFile();
+    if ($("queryInput")) $("queryInput").value = "";
+    state.assetSource = "";
+    if ($("assetSourceSelect")) {
+      $("assetSourceSelect").value = "";
+      $("assetSourceSelect").classList.remove("is-invalid");
+    }
+    resetFloatingVideo({ pause: true, clearSrc: true });
+    closeQuickInspectWin();
+    closePerfVideoModal();
+    closeBatchCreateModal();
+    closeMetricsImportModal();
+    metricsModalState.pastedRows = null;
+    metricsModalState.pastedText = "";
+    metricsModalState.selectedFile = null;
+    resetMetricsPreviewUI();
+    if ($("metricsPasteTextarea")) $("metricsPasteTextarea").value = "";
+    if ($("metricsSourceLabelInput")) $("metricsSourceLabelInput").value = "";
+    if ($("batchMetricsFileInput")) $("batchMetricsFileInput").value = "";
+    closeAllActionMenus();
+    libState.data = null;
+    state.perfVideoMap = {};
+    state.lastFailedJobId = null;
+    state.currentUser = null;
+    state.isAdmin = false;
+    state.currentBatch = null;
+    state.currentRecord = null;
+    state.activeBatchContext = null;
+    state.extToken = "";
+    state.extTokenExp = 0;
+    try {
+      history.replaceState(null, "", location.pathname + location.search);
+    } catch {
+      // ignore
+    }
+    [
+      "accountModal",
+      "batchVisModal",
+      "settingsModal",
+      "extModal",
+      "importGeminiModal",
+      "historyDrawer",
+      "batchesDrawer",
+      "batchDoneBanner",
+      "batchViewSection",
+      "reportSection",
+      "libraryViewSection",
+      "homeBatchesSection",
+      "homeRecentSection",
+      "jobErrorCard",
+      "loadingSection",
+    ].forEach((id) => $(id)?.classList.add("hidden"));
+    [
+      "homeBatchesGrid",
+      "homeRecentGrid",
+      "historyList",
+      "batchesDrawerList",
+      "batchItemsGrid",
+      "batchTrendBody",
+      "batchPerfTableWrap",
+      "batchPerfAlertsGrid",
+      "segmentsBody",
+      "adminUsersTableWrap",
+      "adminInviteCodesWrap",
+    ].forEach((id) => {
+      if ($(id)) $(id).innerHTML = "";
+    });
+    setWorkspaceMode("home");
+    syncContentModeHint();
+    applyAuthUiState();
+    showToast("已安全退出并清空本地缓存");
+  });
+  $("runStorageCleanupBtn")?.addEventListener("click", async () => {
+    const btn = $("runStorageCleanupBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/admin/storage/cleanup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ retention_days: 30, dry_run: false }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || "清理失败");
+      renderAdminStorageStats(d.storage);
+      const res = d.result || {};
+      showToast(`清理完成：释放 ${res.purged_files || 0} 个过期 MP4（共 ${res.freed_mb || 0} MB），所有报告与关键帧均已保留`);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  // Visibility selectors on Batch Create, Batch Detail, Single Report, Home, Library & History
+  document.querySelectorAll("[data-batch-vis]").forEach((btn) => {
+    btn.addEventListener("click", () => setBatchCreateVisibility(btn.dataset.batchVis));
+  });
+  $("batchVisSettingsBtn")?.addEventListener("click", () => openVisibilityModal("batch", state.currentBatch));
+  $("reportVisSettingsBtn")?.addEventListener("click", () => openVisibilityModal("record", state.currentRecord));
+  document.querySelectorAll("[data-vis-modal]").forEach((btn) => {
+    btn.addEventListener("click", () => setVisModalMode(btn.dataset.visModal));
+  });
+  $("closeBatchVisModalBtn")?.addEventListener("click", () => $("batchVisModal")?.classList.add("hidden"));
+  $("cancelBatchVisModalBtn")?.addEventListener("click", () => $("batchVisModal")?.classList.add("hidden"));
+  $("saveBatchVisModalBtn")?.addEventListener("click", saveBatchVisibilitySettings);
+
+  document.querySelectorAll("[data-home-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.homeBatchScope = btn.dataset.homeScope || "all";
+      document.querySelectorAll("[data-home-scope]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      loadHomeBatches();
+    });
+  });
+  document.querySelectorAll("[data-lib-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.libScope = btn.dataset.libScope || "all";
+      document.querySelectorAll("[data-lib-scope]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      openLibraryView(libState.activeTab || "assets", false);
+    });
+  });
+  document.querySelectorAll("[data-hist-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.historyScope = btn.dataset.histScope || "all";
+      document.querySelectorAll("[data-hist-scope]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      openHistoryDrawer($("historySearchInput")?.value || "");
+    });
+  });
 
   $("homeViewAllHistoryBtn")?.addEventListener("click", () => openHistoryDrawer(""));
   $("homeOpenLibraryBtn")?.addEventListener("click", () => openLibraryView("assets"));
@@ -6504,22 +9162,87 @@ window.addEventListener("DOMContentLoaded", () => {
     $("batchParsedCount").textContent = `已识别 ${parsed.length} 条`;
     __precheckTimer = setTimeout(runBatchPrecheckPreview, 240);
   });
-  $("batchModeSelect")?.addEventListener("change", () => {
+  $("batchModeSelect")?.addEventListener("change", (e) => {
+    e.target.classList.remove("is-invalid");
     if (($("batchRawTextarea")?.value || "").trim()) runBatchPrecheckPreview();
+  });
+  $("batchSourceSelect")?.addEventListener("change", (e) => {
+    e.target.dataset.userTouched = "1";
+    e.target.classList.remove("is-invalid");
+    if (($("batchRawTextarea")?.value || "").trim()) runBatchPrecheckPreview();
+  });
+  $("assetSourceSelect")?.addEventListener("change", (e) => {
+    const val = (e.target.value || "").trim().toLowerCase();
+    state.assetSource = val === "mkt" || val === "zeus" ? val : "";
+    e.target.classList.remove("is-invalid");
+    syncContentModeHint();
   });
   ["batchProdInput", "batchScopeInput", "batchOwnerInput"].forEach((id) => {
     const el = $(id);
     if (!el) return;
-    el.addEventListener("input", () => {
+    const onFieldUpdate = () => {
       el.classList.remove("is-invalid");
       syncStructuredBatchName();
-    });
+      if (id === "batchProdInput") {
+        openBatchProdMenu(false);
+      }
+    };
+    el.addEventListener("input", onFieldUpdate);
+    el.addEventListener("change", onFieldUpdate);
+    if (id === "batchProdInput") {
+      el.addEventListener("focus", () => openBatchProdMenu(true));
+      el.addEventListener("click", () => openBatchProdMenu(true));
+      el.addEventListener("blur", () => {
+        setTimeout(() => closeBatchProdMenu(), 120);
+      });
+    }
     el.addEventListener("keydown", (e) => {
+      if (id === "batchProdInput") {
+        const menu = $("batchProdMenu");
+        const isOpen = menu && !menu.classList.contains("hidden");
+        const items = isOpen ? Array.from(menu.querySelectorAll(".prod-combo-item")) : [];
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (!isOpen) {
+            openBatchProdMenu(true);
+            return;
+          }
+          if (items.length) {
+            __prodComboActiveIdx = (__prodComboActiveIdx + 1) % items.length;
+            items.forEach((b, i) => b.classList.toggle("is-active", i === __prodComboActiveIdx));
+            items[__prodComboActiveIdx]?.scrollIntoView({ block: "nearest" });
+          }
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (isOpen && items.length) {
+            __prodComboActiveIdx = (__prodComboActiveIdx - 1 + items.length) % items.length;
+            items.forEach((b, i) => b.classList.toggle("is-active", i === __prodComboActiveIdx));
+            items[__prodComboActiveIdx]?.scrollIntoView({ block: "nearest" });
+          }
+          return;
+        }
+        if (e.key === "Escape" && isOpen) {
+          e.preventDefault();
+          closeBatchProdMenu();
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (isOpen && __prodComboActiveIdx >= 0 && items[__prodComboActiveIdx]) {
+            selectBatchProdOption(items[__prodComboActiveIdx].dataset.prodVal || "");
+          } else {
+            closeBatchProdMenu();
+          }
+          $("batchScopeInput")?.focus();
+          return;
+        }
+        return;
+      }
       if (e.key !== "Enter") return;
       e.preventDefault();
-      if (id === "batchProdInput") {
-        $("batchScopeInput")?.focus();
-      } else if (id === "batchScopeInput") {
+      if (id === "batchScopeInput") {
         if (!cleanBatchNameSegment($("batchOwnerInput")?.value)) {
           $("batchOwnerInput")?.focus();
         } else {
@@ -6529,6 +9252,29 @@ window.addEventListener("DOMContentLoaded", () => {
         $("batchRawTextarea")?.focus();
       }
     });
+  });
+  $("batchProdToggleBtn")?.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const menu = $("batchProdMenu");
+    if (menu && !menu.classList.contains("hidden")) {
+      closeBatchProdMenu();
+    } else {
+      $("batchProdInput")?.focus();
+      openBatchProdMenu(true);
+    }
+  });
+  $("batchProdMenu")?.addEventListener("mousedown", (e) => {
+    const btn = e.target.closest(".prod-combo-item");
+    if (!btn) return;
+    e.preventDefault();
+    selectBatchProdOption(btn.dataset.prodVal || "");
+    $("batchScopeInput")?.focus();
+  });
+  document.addEventListener("mousedown", (e) => {
+    const combo = $("batchProdCombo");
+    if (combo && !combo.contains(e.target)) {
+      closeBatchProdMenu();
+    }
   });
   $("batchCategoryInput")?.addEventListener("change", (e) => {
     e.target.dataset.userTouched = "1";
@@ -6640,6 +9386,7 @@ window.addEventListener("DOMContentLoaded", () => {
         headers: DELETE_AUTH_HEADERS,
       });
       if (r.ok) {
+        unmarkBatchInitiatedInThisTab(state.currentBatch.id);
         showToast("已删除该合集分组（单条历史报告已保留）");
         state.currentBatch = null;
         state.activeBatchContext = null;
@@ -6809,17 +9556,16 @@ window.addEventListener("DOMContentLoaded", () => {
   $("testCodexBtn").addEventListener("click", testCodexConnection);
 
   $("extStatusBtn").addEventListener("click", () => {
-    if (state.extReady) {
-      showToast("Chrome 伴侣已连接，输入设计 ID 或 MKT 链接即可自动拉片");
-    } else if (state.mktHostLoggedIn && location.hostname !== "127.0.0.1" && location.hostname !== "localhost") {
-      showToast("公司主机已登录 MKT，你可直接输入设计 ID / 视频 ID 免插件拉片");
-    } else {
-      const isLocalHost = location.hostname === "127.0.0.1" || location.hostname === "localhost";
-      $("hostMktLoginBox")?.classList.toggle("hidden", !isLocalHost);
-      $("openExtFolderBtn")?.classList.toggle("hidden", !isLocalHost);
-      $("extModal").classList.remove("hidden");
-    }
+    const isLocalHost = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+    $("hostMktLoginBox")?.classList.toggle("hidden", !isLocalHost);
+    $("openExtFolderBtn")?.classList.toggle("hidden", !isLocalHost);
+    $("copyExtPathBtn")?.classList.toggle("hidden", !isLocalHost);
+    $("extPathBox")?.classList.toggle("hidden", !isLocalHost);
+    updateExtPill();
+    $("extModal").classList.remove("hidden");
   });
+  $("openChromeExtPageBtn")?.addEventListener("click", openChromeExtensionsPage);
+  $("openChromeExtInlineBtn")?.addEventListener("click", openChromeExtensionsPage);
   $("hostMktLoginBtn")?.addEventListener("click", async () => {
     try {
       const r = await fetch("/api/mkt/login", { method: "POST" });
@@ -6827,6 +9573,18 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!r.ok) throw new Error(d.detail || "无法打开 MKT 登录窗");
       $("extModal").classList.add("hidden");
       showToast(d.message || "已弹出 MKT 登录窗口，点「企业 SSO 一键登录」后全组即可免插件使用");
+      setTimeout(loadMeta, 5000);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  $("hostZeusLoginBtn")?.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/zeus/login", { method: "POST" });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || "无法打开宙斯登录窗");
+      $("extModal").classList.add("hidden");
+      showToast(d.message || "已弹出宙斯后台登录窗口（zeus.example.com），完成登录后全组即可免插件使用");
       setTimeout(loadMeta, 5000);
     } catch (err) {
       showToast(err.message);
@@ -6850,6 +9608,142 @@ window.addEventListener("DOMContentLoaded", () => {
   $("saveSettingsBtn").addEventListener("click", saveSettings);
 
   $("historyBtn").addEventListener("click", () => openHistoryDrawer(""));
+  $("importBatchMetricsBtn")?.addEventListener("click", openMetricsImportModal);
+  $("reimportBatchMetricsBtn")?.addEventListener("click", openMetricsImportModal);
+  $("closeMetricsImportBtn")?.addEventListener("click", closeMetricsImportModal);
+  $("cancelMetricsImportBtn")?.addEventListener("click", closeMetricsImportModal);
+  $("metricsImportModal")?.addEventListener("click", (e) => {
+    if (e.target === $("metricsImportModal")) closeMetricsImportModal();
+  });
+  document.querySelectorAll("[data-metrics-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setMetricsImportTab(btn.dataset.metricsTab));
+  });
+  $("metricsPasteTextarea")?.addEventListener("paste", (e) => {
+    const html = e.clipboardData?.getData("text/html") || "";
+    const plain = e.clipboardData?.getData("text/plain") || "";
+    if (!html && !plain) {
+      // Non-text paste (e.g., image / empty clipboard): never stick justPasted or wipe current state
+      metricsModalState.justPasted = false;
+      return;
+    }
+    const ta = $("metricsPasteTextarea");
+    const curVal = ta ? String(ta.value || "") : "";
+    const selStart = ta && typeof ta.selectionStart === "number" ? ta.selectionStart : 0;
+    const selEnd = ta && typeof ta.selectionEnd === "number" ? ta.selectionEnd : curVal.length;
+    const replacesAll = curVal.trim() === "" || (selStart === 0 && selEnd >= curVal.length);
+    const htmlRows = replacesAll ? extractRowsFromClipboardHtml(html) : null;
+    if (replacesAll && htmlRows) {
+      metricsModalState.pastedRows = htmlRows;
+      // Populate sanitized TSV fallback into textarea so minor user edits keep multiline cells row-aligned
+      if (ta) {
+        e.preventDefault();
+        const tsvText = htmlRows
+          .map((r) => r.map((c) => String(c || "").replace(/[\r\n\t]+/g, " ").trim()).join("\t"))
+          .join("\n");
+        ta.value = tsvText;
+        metricsModalState.pastedText = tsvText;
+      }
+    } else {
+      // Appending a second block or partial/plain paste: parse full textarea text
+      metricsModalState.pastedRows = null;
+    }
+    metricsModalState.justPasted = true;
+    setTimeout(() => {
+      metricsModalState.justPasted = false;
+    }, 0);
+    $("clearMetricsPasteBtn")?.classList.remove("hidden");
+    clearTimeout(metricsModalState.pasteDebounceTimer);
+    metricsModalState.pasteDebounceTimer = setTimeout(runMetricsImportPreview, 60);
+  });
+  $("metricsPasteTextarea")?.addEventListener("input", () => {
+    if (metricsModalState.justPasted) {
+      metricsModalState.justPasted = false;
+      return;
+    }
+    metricsModalState.pastedRows = null;
+    const val = ($("metricsPasteTextarea")?.value || "").trim();
+    if (!val) {
+      metricsModalState.pastedText = "";
+      $("clearMetricsPasteBtn")?.classList.add("hidden");
+      resetMetricsPreviewUI();
+      return;
+    }
+    $("clearMetricsPasteBtn")?.classList.remove("hidden");
+    clearTimeout(metricsModalState.pasteDebounceTimer);
+    metricsModalState.pasteDebounceTimer = setTimeout(runMetricsImportPreview, 260);
+  });
+  $("clearMetricsPasteBtn")?.addEventListener("click", () => {
+    metricsModalState.pastedRows = null;
+    metricsModalState.pastedText = "";
+    if ($("metricsPasteTextarea")) $("metricsPasteTextarea").value = "";
+    $("clearMetricsPasteBtn")?.classList.add("hidden");
+    resetMetricsPreviewUI();
+    $("metricsPasteTextarea")?.focus();
+  });
+  $("metricsFileDropzone")?.addEventListener("click", () => $("batchMetricsFileInput")?.click());
+  $("metricsFileDropzone")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.code === "Space") {
+      e.preventDefault();
+      $("batchMetricsFileInput")?.click();
+    }
+  });
+  $("metricsFileDropzone")?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    $("metricsFileDropzone")?.classList.add("is-dragover");
+  });
+  $("metricsFileDropzone")?.addEventListener("dragleave", () => {
+    $("metricsFileDropzone")?.classList.remove("is-dragover");
+  });
+  $("metricsFileDropzone")?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    $("metricsFileDropzone")?.classList.remove("is-dragover");
+    const f = e.dataTransfer?.files?.[0];
+    if (f) {
+      metricsModalState.selectedFile = f;
+      if ($("metricsFilePickedSub")) $("metricsFilePickedSub").textContent = `已选择：${f.name}（${(f.size / 1024).toFixed(1)} KB）`;
+      runMetricsImportPreview();
+    }
+  });
+  $("batchMetricsFileInput")?.addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) {
+      metricsModalState.selectedFile = f;
+      if ($("metricsFilePickedSub")) $("metricsFilePickedSub").textContent = `已选择：${f.name}（${(f.size / 1024).toFixed(1)} KB）`;
+      runMetricsImportPreview();
+    }
+  });
+  $("metricsSheetSelect")?.addEventListener("change", (e) => {
+    const sname = e.target.value;
+    metricsModalState.selectedSheet = sname;
+    const sheets = metricsModalState.previewData?.sheets || [];
+    const targetSheet = sheets.find((s) => s.sheet_name === sname);
+    if (targetSheet) renderMetricsBlocksForSheet(targetSheet);
+  });
+  $("submitMetricsImportBtn")?.addEventListener("click", submitMetricsImport);
+  $("clearBatchMetricsBtn")?.addEventListener("click", () => {
+    if (state.currentBatch?.id) clearBatchMetrics(state.currentBatch.id);
+  });
+  $("perfModeExWhaleBtn")?.addEventListener("click", () => {
+    state.batchPerfMode = "ex_whale";
+    if (state.currentBatch) renderBatchPerfDashboard(state.currentBatch);
+  });
+  $("perfModeRawBtn")?.addEventListener("click", () => {
+    state.batchPerfMode = "raw";
+    if (state.currentBatch) renderBatchPerfDashboard(state.currentBatch);
+  });
+  $("closePerfVideoModalBtn")?.addEventListener("click", closePerfVideoModal);
+  $("perfVideoModal")?.addEventListener("click", (e) => {
+    if (e.target === $("perfVideoModal")) closePerfVideoModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("metricsImportModal")?.classList.contains("hidden")) {
+      closeMetricsImportModal();
+      return;
+    }
+    if (e.key === "Escape" && !$("perfVideoModal")?.classList.contains("hidden")) {
+      closePerfVideoModal();
+    }
+  });
   $("closeHistoryBtn").addEventListener("click", () => $("historyDrawer").classList.add("hidden"));
   $("historyDrawer").addEventListener("click", (e) => {
     if (e.target === $("historyDrawer")) $("historyDrawer").classList.add("hidden");
@@ -6862,6 +9756,11 @@ window.addEventListener("DOMContentLoaded", () => {
 
   async function loadFromHash() {
     await __metaReadyPromise;
+    if (!state.currentUser) {
+      __pendingLoadFromHash = loadFromHash;
+      return;
+    }
+    __pendingLoadFromHash = null;
     if (location.hash === "#library" || location.hash === "#library=assets") {
       if (!state.batchEnabled) {
         showToast("当前环境已关闭好素材资产库功能");

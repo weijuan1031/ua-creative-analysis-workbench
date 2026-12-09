@@ -24,11 +24,10 @@ STORAGE_FILE = DATA_DIR / "storage_state.json"
 STATE_FILE = DATA_DIR / "browser_state.json"
 MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024  # 200 MB download safety cap
 MAX_HTML_BYTES = 5 * 1024 * 1024  # 5 MB HTML safety cap
-MKT_ALLOWED_HOST = (os.environ.get("MKT_ALLOWED_HOST") or "mkt.example.com").strip().lower().rstrip(".")
-MKT_BASE_ORIGIN = f"https://{MKT_ALLOWED_HOST}"
 
 LOGIN_URLS = {
-    "mkt": f"{MKT_BASE_ORIGIN}/welcome",
+    "mkt": "https://mkt.example.com/welcome",
+    "zeus": "https://zeus.example.com/#/login",
     "douyin": "https://www.douyin.com/",
 }
 
@@ -100,8 +99,10 @@ def _load_state() -> Dict[str, Any]:
                 pass
     return {
         "mkt_logged_in": False,
+        "zeus_logged_in": False,
         "douyin_logged_in": False,
         "last_mkt_login": None,
+        "last_zeus_login": None,
         "last_douyin_login": None,
     }
 
@@ -130,8 +131,9 @@ def _load_storage_dict_locked() -> Dict[str, Any]:
 def _cookie_belongs_to_site(domain: str, site: str) -> bool:
     d = (domain or "").strip().lower().lstrip(".")
     if site == "mkt":
-        base = MKT_ALLOWED_HOST or "mkt.example.com"
-        return d == base or d.endswith(f".{base}")
+        return d == "mkt.example.com" or d.endswith(".mkt.example.com")
+    if site == "zeus":
+        return d == "zeus.example.com" or d.endswith(".example.com") or d == "example.com"
     if site == "douyin":
         return d in ("douyin.com", "iesdouyin.com") or d.endswith(".douyin.com") or d.endswith(".iesdouyin.com")
     return False
@@ -141,7 +143,7 @@ def _merge_and_save_storage(new_state: Dict[str, Any], active_sites: Optional[Li
     """Merge Playwright storage_state atomically under lock, replacing cookies for actively logged sites so logged-out cookies are removed."""
     with _STATE_LOCK:
         existing = _load_storage_dict_locked()
-        sites = [s for s in (active_sites or []) if s in ("mkt", "douyin")]
+        sites = [s for s in (active_sites or []) if s in ("mkt", "zeus", "douyin")]
 
         cookie_map: Dict[tuple, Dict[str, Any]] = {}
         for c in existing.get("cookies") or []:
@@ -222,8 +224,7 @@ def _build_httpx_cookies(domain_filter: Optional[str] = None, raw_cookies: Optio
 
 def _is_mkt_host_strict(host: str) -> bool:
     h = (host or "").strip().lower().rstrip(".")
-    base = MKT_ALLOWED_HOST or "mkt.example.com"
-    return h == base or h.endswith(f".{base}")
+    return h == "mkt.example.com" or h.endswith(".mkt.example.com")
 
 
 def _is_blocked_ip_local(ip_obj: Any) -> bool:
@@ -433,7 +434,7 @@ def start_login_window(site: str) -> Dict[str, Any]:
         _LOGIN_SITE = site
         _LOGIN_CMD_Q.put(site)
         _bring_chrome_front()
-        label = "企业内部 MKT 后台" if site == "mkt" else "抖音登录页"
+        label = "公司 MKT 后台" if site == "mkt" else ("公司宙斯后台" if site == "zeus" else "抖音登录页")
         return {
             "ok": True,
             "site": site,
@@ -501,8 +502,11 @@ def start_login_window(site: str) -> Dict[str, Any]:
                             open_sites: List[str] = []
                             for pg in ctx.pages:
                                 pu = (pg.url or "").lower()
-                                if "mkt.example.com" in pu and "mkt" not in open_sites:
+                                ph = (urlparse(pg.url or "").hostname or "").strip().lower().rstrip(".")
+                                if (ph == "mkt.example.com" or ph.endswith(".mkt.example.com")) and "mkt" not in open_sites:
                                     open_sites.append("mkt")
+                                if ph == "zeus.example.com" and "zeus" not in open_sites:
+                                    open_sites.append("zeus")
                                 if ("douyin.com" in pu or "iesdouyin.com" in pu) and "douyin" not in open_sites:
                                     open_sites.append("douyin")
                             merged = _merge_and_save_storage(raw_st, active_sites=open_sites)
@@ -510,12 +514,32 @@ def start_login_window(site: str) -> Dict[str, Any]:
                             st = _load_state()
                             ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
 
-                            # Detect MKT login: any open page on mkt.example.com outside /welcome
+                            has_zeus_jwt = False
+                            for orig in merged.get("origins") or []:
+                                if str(orig.get("origin") or "").rstrip("/").lower() == "https://zeus.example.com":
+                                    for item in orig.get("localStorage") or []:
+                                        if item.get("name") == "jwt" and str(item.get("value") or "").strip():
+                                            has_zeus_jwt = True
+                                            break
+                            has_zeus_cookie = any(
+                                "example.com" in str(c.get("domain") or "").lower() and str(c.get("value") or "").strip()
+                                for c in cookies
+                            )
+
+                            # Detect MKT / Zeus login from open pages & Zeus localStorage jwt (never log jwt!)
                             for pg in ctx.pages:
                                 u = (pg.url or "").lower()
-                                if "mkt.example.com" in u and "/welcome" not in u and "/sso" not in u:
+                                ph = (urlparse(pg.url or "").hostname or "").strip().lower().rstrip(".")
+                                if ph == "mkt.example.com" and "/welcome" not in u and "/sso" not in u:
                                     st["mkt_logged_in"] = True
                                     st["last_mkt_login"] = ts_str
+                                if ph == "zeus.example.com" and "#/login" not in u and "/login" not in u and (has_zeus_jwt or has_zeus_cookie):
+                                    st["zeus_logged_in"] = True
+                                    st["last_zeus_login"] = ts_str
+
+                            if has_zeus_jwt:
+                                st["zeus_logged_in"] = True
+                                st["last_zeus_login"] = ts_str
 
                             # Detect Douyin login via authenticated session cookies
                             dy_names = {c.get("name") for c in cookies if "douyin.com" in (c.get("domain") or "")}
@@ -535,8 +559,11 @@ def start_login_window(site: str) -> Dict[str, Any]:
                         open_sites = []
                         for pg in ctx.pages:
                             pu = (pg.url or "").lower()
-                            if "mkt.example.com" in pu and "mkt" not in open_sites:
+                            ph = (urlparse(pg.url or "").hostname or "").strip().lower().rstrip(".")
+                            if (ph == "mkt.example.com" or ph.endswith(".mkt.example.com")) and "mkt" not in open_sites:
                                 open_sites.append("mkt")
+                            if ph == "zeus.example.com" and "zeus" not in open_sites:
+                                open_sites.append("zeus")
                             if ("douyin.com" in pu or "iesdouyin.com" in pu) and "douyin" not in open_sites:
                                 open_sites.append("douyin")
                         _merge_and_save_storage(ctx.storage_state(), active_sites=open_sites)
@@ -556,7 +583,12 @@ def start_login_window(site: str) -> Dict[str, Any]:
     _LOGIN_THREAD = t
     t.start()
 
-    label = "企业内部 MKT 后台（请点「企业 SSO 一键登录」）" if site == "mkt" else "抖音网页版（请点右上角登录并扫码）"
+    if site == "mkt":
+        label = "公司 MKT 后台（请点「企业 SSO 一键登录」）"
+    elif site == "zeus":
+        label = "公司宙斯后台（请在页面完成 zeus.example.com 登录）"
+    else:
+        label = "抖音网页版（请点右上角登录并扫码）"
     return {
         "ok": True,
         "site": site,
@@ -613,7 +645,7 @@ def fetch_mkt_video(mkt_url: str, dest_path: Path, manual_cookie: str = "") -> D
         return {
             "ok": False,
             "auth_required": True,
-            "reason": "尚未保存 MKT 登录态（请点击「一键弹窗登录 MKT」完成 企业 SSO 登录后再分析）。",
+            "reason": "尚未保存 MKT 登录态（请点击「一键弹窗登录 MKT」完成 OA 登录后再分析）。",
         }
 
     try:
@@ -731,7 +763,7 @@ def fetch_mkt_video(mkt_url: str, dest_path: Path, manual_cookie: str = "") -> D
 
 def _build_mkt_search_urls(raw_query: str) -> Dict[str, Any]:
     q = (raw_query or "").strip()
-    base = f"{MKT_BASE_ORIGIN}/file/video_list"
+    base = "https://mkt.example.com/file/video_list"
 
     def _make(name: str = "", did: str = "", vid: str = "") -> str:
         return (
@@ -739,7 +771,7 @@ def _build_mkt_search_urls(raw_query: str) -> Dict[str, Any]:
             "&size=&duration=&strdate=&enddate=&page_count=25&is_like="
         )
 
-    if re.match(rf"^https?://{re.escape(MKT_ALLOWED_HOST)}/file/video_list", q, re.I):
+    if re.match(r"^https?://market\.shouyou\.xy\.com/file/video_list", q, re.I):
         m_id = re.search(r"[?&]id=(\d+)", q)
         m_vid = re.search(r"[?&]video_id=(\d+)", q)
         return {
@@ -788,7 +820,7 @@ def _extract_mkt_candidates_from_list_html(html_text: str, base_url: str, prefer
         bonus = 30 if (preferred_vid and re.search(rf"(?:^|/|_|-)({re.escape(preferred_vid)})(?:-|_|\.|/|$)", full)) else 0
         scored.append((prio + bonus, full))
 
-    for m in re.finditer(rf"(?:https?://{re.escape(MKT_ALLOWED_HOST)})?/material/vshow/[^\"'<>\\\s)]+?\.mp4(?:\?[^\"'<>\\\s)]*)?", clean, re.I):
+    for m in re.finditer(r"(?:https?://market\.shouyou\.xy\.com)?/material/vshow/[^\"'<>\\\s)]+?\.mp4(?:\?[^\"'<>\\\s)]*)?", clean, re.I):
         _add(m.group(0), 100)
     for m in re.finditer(r"(?:https?://[^\"'<>\\\s)]+|/[^\"'<>\\\s)]+)\.mp4(?:\?[^\"'<>\\\s)]*)?", clean, re.I):
         _add(m.group(0), 85)
@@ -806,7 +838,7 @@ def search_and_fetch_mkt_video(raw_query: str, dest_path: Path, manual_cookie: s
         return {
             "ok": False,
             "auth_required": True,
-            "reason": "主机尚未登录企业内部 MKT 后台（请在主机本机点一次「登录 MKT」或安装 Chrome 伴侣插件）。",
+            "reason": "主机尚未登录公司 MKT 后台（请在主机本机点一次「登录 MKT」或安装 Chrome 伴侣插件）。",
         }
 
     plan = _build_mkt_search_urls(raw_query)
@@ -864,7 +896,7 @@ def search_and_fetch_mkt_video(raw_query: str, dest_path: Path, manual_cookie: s
                     return {
                         "ok": False,
                         "auth_required": True,
-                        "reason": "主机 MKT 尚未登录，请在主机本机完成 企业 SSO 一键登录。",
+                        "reason": "主机 MKT 尚未登录，请在主机本机完成 OA 一键登录。",
                     }
                 found = _extract_mkt_candidates_from_list_html(html_txt, final_u, plan["preferred_vid"])
                 if found:
@@ -888,6 +920,291 @@ def search_and_fetch_mkt_video(raw_query: str, dest_path: Path, manual_cookie: s
             dl["matched_url"] = cand_url
             return dl
     return {"ok": False, "reason": "已在 MKT 搜到候选记录，但视频流下载未成功，请直接拖入 MP4 或使用伴侣插件。"}
+
+
+def _is_zeus_cdn_url_strict(url: str) -> bool:
+    """Allow strictly HTTPS URLs on Zeus official media CDN (cdn.example.com)."""
+    try:
+        p = urlparse((url or "").strip())
+        return (p.scheme or "").lower() == "https" and (p.hostname or "").strip().lower() == "cdn.example.com"
+    except Exception:
+        return False
+
+
+def _extract_zeus_local_storage_auth() -> Tuple[str, str]:
+    """Read optional Zeus jwt & dept_id from storage_state.json localStorage under lock (NEVER log or expose jwt!)."""
+    with _STATE_LOCK:
+        st = _load_storage_dict_locked()
+    jwt_val = ""
+    dept_id = ""
+    for orig in st.get("origins") or []:
+        if str(orig.get("origin") or "").rstrip("/").lower() != "https://zeus.example.com":
+            continue
+        for item in orig.get("localStorage") or []:
+            name = str(item.get("name") or "")
+            val = str(item.get("value") or "").strip()
+            if name == "jwt" and val:
+                jwt_val = val
+            elif name == "zeusdep" and val:
+                try:
+                    dep_obj = json.loads(val)
+                    if isinstance(dep_obj, dict) and dep_obj.get("id") is not None:
+                        dept_id = str(dep_obj.get("id")).strip()
+                except Exception:
+                    if val.isdigit():
+                        dept_id = val
+    return jwt_val, dept_id
+
+
+def _extract_zeus_lookup_id(raw_query: str) -> str:
+    q = (raw_query or "").strip()
+    m_pref = re.match(r"^(?:zeus|宙斯)\s*[:：]\s*(\d{4,12})\s*$", q, re.I)
+    if m_pref:
+        return m_pref.group(1)
+    try:
+        parsed_q = urlparse(q)
+        if (parsed_q.scheme or "").lower() in ("http", "https") and (parsed_q.hostname or "").strip().lower().rstrip(".") == "zeus.example.com":
+            for pat in (
+                r"[?&](?:id|designId|idStr)=(\d{4,12})",
+                r"[?&](?:materialId|materialIdStr)=(\d{4,12})",
+                r"/(\d{4,12})(?:[/?#]|$)",
+            ):
+                m = re.search(pat, q, re.I)
+                if m:
+                    return m.group(1)
+    except Exception:
+        pass
+    if re.fullmatch(r"\d{4,12}", q):
+        return q
+    m_num = re.search(r"\b(\d{5,10})\b", q)
+    return m_num.group(1) if m_num else ""
+
+
+def _pick_best_zeus_video_url(rec: Dict[str, Any], preferred_id: str = "") -> Tuple[str, str]:
+    """Select the highest-priority watermark-free Zeus CDN video URL and corresponding material_id."""
+    video_exts = (".mp4", ".mov", ".webm", ".mkv", ".m4v")
+    top_url = str(rec.get("url") or "").strip()
+    design_id_s = str(rec.get("id") or "").strip()
+    pref_s = str(preferred_id or "").strip()
+    materials = rec.get("materials") if isinstance(rec.get("materials"), list) else []
+
+    def _looks_like_video_url(u: str) -> bool:
+        if not _is_zeus_cdn_url_strict(u):
+            return False
+        path_l = (urlparse(u).path or "").lower()
+        if path_l.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".html", ".htm")):
+            return False
+        return path_l.endswith(video_exts) or "/material/" in path_l or "/video" in path_l
+
+    # Collect valid video material entries from materials[]
+    cands: List[Tuple[int, str, str]] = []
+    for m in materials:
+        if not isinstance(m, dict):
+            continue
+        raw_type = m.get("type")
+        try:
+            m_type = int(raw_type) if raw_type is not None else -1
+        except (TypeError, ValueError):
+            m_type = 0
+        mu = str(m.get("url") or "").strip()
+        if not _looks_like_video_url(mu):
+            continue
+        if m_type not in (1, -1):
+            continue
+        if m_type == -1 and not (urlparse(mu).path or "").lower().endswith(video_exts):
+            continue
+        try:
+            wm = int(m.get("watermark") or 0)
+        except (TypeError, ValueError):
+            wm = 1
+        has_wm_in_url = "-watermark" in (urlparse(mu).path or "").lower()
+        rank = 0 if (wm == 0 and not has_wm_in_url) else 1
+        mid = str(m.get("id") or "").strip()
+        cands.append((rank, mu, mid))
+
+    # If user explicitly queried a specific materialId in a multi-video design, prefer that matched material's video
+    if pref_s and pref_s != design_id_s and len(cands) > 1:
+        matched_cands = [c for c in cands if c[2] == pref_s]
+        if matched_cands:
+            matched_cands.sort(key=lambda x: x[0])
+            return matched_cands[0][1], matched_cands[0][2]
+
+    # Priority 1: record.url (official watermark-free original video on cdn.example.com)
+    if _looks_like_video_url(top_url):
+        first_mat_id = ""
+        for _, _, mid in cands:
+            if pref_s and mid == pref_s:
+                first_mat_id = mid
+                break
+        if not first_mat_id:
+            for m in materials:
+                if isinstance(m, dict) and int(m.get("type") or 0) == 1 and m.get("id") is not None:
+                    first_mat_id = str(m.get("id"))
+                    break
+        return top_url, first_mat_id
+
+    # Priority 2: materials[] preferring watermark-free URLs
+    if cands:
+        cands.sort(key=lambda x: (0 if (pref_s and x[2] == pref_s) else 1, x[0]))
+        return cands[0][1], cands[0][2]
+    return "", ""
+
+
+def fetch_zeus_video(raw_query: str, dest_path: Path) -> Dict[str, Any]:
+    """Server-side Zeus (zeus.example.com) design_id / material_id search + watermark-free CDN streaming download."""
+    clean_id = _extract_zeus_lookup_id(raw_query)
+    if not clean_id:
+        return {"ok": False, "reason": "未从输入中提取到有效的宙斯设计 ID 或素材 ID。"}
+
+    jar = _build_httpx_cookies(domain_filter="example.com")
+    jwt_val, dept_id = _extract_zeus_local_storage_auth()
+    if len(jar) == 0 and not jwt_val:
+        return {
+            "ok": False,
+            "auth_required": True,
+            "reason": "主机尚未登录公司宙斯后台（请点击「本机登录宙斯」或安装浏览器伴侣 v1.2.3 后重试）。",
+        }
+
+    api_url = "https://zeus.example.com/api/design/list"
+    req_headers: Dict[str, str] = {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": "https://zeus.example.com",
+        "Referer": "https://zeus.example.com/",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+    }
+    if jwt_val:
+        req_headers["Authorization"] = jwt_val if jwt_val.lower().startswith("bearer ") else f"Bearer {jwt_val}"
+    if dept_id:
+        req_headers["x-dept-id"] = dept_id
+
+    records: List[Dict[str, Any]] = []
+    try:
+        with httpx.Client(cookies=jar, follow_redirects=False, timeout=25.0) as client:
+            for body in (
+                {"idStr": clean_id, "current": 1, "size": 10, "showType": 1},
+                {"materialIdStr": clean_id, "current": 1, "size": 10, "showType": 1},
+            ):
+                resp = client.post(api_url, headers=req_headers, json=body)
+                if resp.status_code in (301, 302, 303, 307, 308, 401, 403):
+                    st = _load_state()
+                    st["zeus_logged_in"] = False
+                    _save_state(st)
+                    return {
+                        "ok": False,
+                        "auth_required": True,
+                        "reason": "宙斯后台登录态已过期，请先在 Chrome 打开 https://zeus.example.com 完成登录（或点击「本机登录宙斯」）后重试。",
+                    }
+                if resp.status_code >= 400:
+                    return {"ok": False, "reason": f"宙斯后台返回 HTTP {resp.status_code}"}
+                try:
+                    data = resp.json()
+                except Exception:
+                    st = _load_state()
+                    st["zeus_logged_in"] = False
+                    _save_state(st)
+                    return {
+                        "ok": False,
+                        "auth_required": True,
+                        "reason": "宙斯后台未返回合法 JSON（可能登录已失效或跳转到 SSO 登录页），请重新登录宙斯。",
+                    }
+                if not isinstance(data, dict):
+                    return {"ok": False, "reason": "宙斯后台返回格式异常。"}
+                code = data.get("code")
+                msg = str(data.get("msg") or data.get("message") or "")
+                if code != 0:
+                    if code in (401, 403, 10001) or any(k in msg for k in ("登录", "token", "Token", "未授权", "失效")):
+                        st = _load_state()
+                        st["zeus_logged_in"] = False
+                        _save_state(st)
+                        return {
+                            "ok": False,
+                            "auth_required": True,
+                            "reason": "宙斯后台登录态已失效，请先打开 https://zeus.example.com 完成登录后重试。",
+                        }
+                    return {"ok": False, "reason": f"宙斯后台查询失败：{msg or f'code={code}'}"}
+                recs = ((data.get("data") or {}).get("records")) or []
+                if isinstance(recs, list) and recs:
+                    records = [r for r in recs if isinstance(r, dict)]
+                    if records:
+                        break
+    except Exception as exc:
+        return {"ok": False, "reason": f"请求宙斯后台失败：{exc}"}
+
+    if not records:
+        return {
+            "ok": False,
+            "not_found": True,
+            "reason": f"未在宙斯后台查到 ID「{clean_id}」对应的素材记录。",
+        }
+
+    # Prefer exact design id / oldId / material id match
+    chosen = records[0]
+    for r in records:
+        if str(r.get("id") or "").strip() == clean_id or str(r.get("oldId") or "").strip() == clean_id:
+            chosen = r
+            break
+        mats = r.get("materials") if isinstance(r.get("materials"), list) else []
+        if any(isinstance(m, dict) and str(m.get("id") or "").strip() == clean_id for m in mats):
+            chosen = r
+            break
+
+    video_url, chosen_mat_id = _pick_best_zeus_video_url(chosen, preferred_id=clean_id)
+    if not video_url:
+        return {
+            "ok": False,
+            "reason": f"宙斯设计单 {chosen.get('id') or clean_id} 暂未包含可下载的视频原片链接（可能为纯图素材）。",
+        }
+
+    # Download strictly from validated HTTPS public CDN (NO Zeus jwt/cookies forwarded to CDN!)
+    dl = _stream_download_validated(
+        video_url,
+        dest_path,
+        jar=None,
+        headers={"Referer": "https://zeus.example.com/"},
+        max_bytes=MAX_DOWNLOAD_BYTES,
+        min_bytes=4096,
+        allow_mkt=False,
+        timeout=50.0,
+    )
+    if not dl.get("ok"):
+        return {"ok": False, "reason": dl.get("reason") or "宙斯视频 CDN 下载失败"}
+
+    design_id_s = str(chosen.get("id") or clean_id).strip()
+    old_id_s = str(chosen.get("oldId") or "").strip()
+    title_s = str(chosen.get("name") or "").strip()
+    raw_gnames = chosen.get("gameNames") if isinstance(chosen.get("gameNames"), list) else ([str(chosen.get("gameNames"))] if chosen.get("gameNames") else [])
+    proj_name = str(chosen.get("projectName") or "").strip()
+    merged_gnames = [str(x).strip() for x in raw_gnames if str(x).strip()]
+    if proj_name and proj_name not in merged_gnames:
+        merged_gnames.append(proj_name)
+    zeus_meta = {
+        "design_id": design_id_s,
+        "old_id": old_id_s,
+        "material_id": chosen_mat_id or design_id_s,
+        "title": title_s,
+        "direct_user": str(chosen.get("directUserName") or "").strip(),
+        "project_name": proj_name,
+        "game_names": merged_gnames,
+        "game_type_names": chosen.get("gameTypeNames") if isinstance(chosen.get("gameTypeNames"), list) else ([str(chosen.get("gameTypeNames"))] if chosen.get("gameTypeNames") else []),
+        "duration_name": str(chosen.get("durationName") or "").strip(),
+        "cover": str(chosen.get("cover") or "").strip(),
+        "cdn_url": video_url,
+        "source_url": f"https://zeus.example.com/#/bullet/material/tab/listNew?id={design_id_s}",
+    }
+    st = _load_state()
+    st["zeus_logged_in"] = True
+    _save_state(st)
+    return {
+        "ok": True,
+        "path": str(dest_path),
+        "bytes": dl["bytes"],
+        "matched_url": zeus_meta["source_url"],
+        "zeus_meta": zeus_meta,
+    }
 
 
 def _fetch_mkt_via_ephemeral_chrome(mkt_url: str, dest_path: Path) -> Dict[str, Any]:

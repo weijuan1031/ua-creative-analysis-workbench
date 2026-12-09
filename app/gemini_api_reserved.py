@@ -1,7 +1,7 @@
 """Gemini Native Multimodal Video API Client (Google AI Studio v1beta + Files API).
 
 Supports:
-- Google AI Studio API Keys (`x-goog-api-key` header).
+- Google AI Studio `AQ.` Auth Keys and `AIza` API Keys via `x-goog-api-key` header.
 - Automatic macOS system proxy detection (`scutil --proxy`) so local Surge/Clash/Shadowrocket works zero-config.
 - Direct original MP4 upload via Resumable Files API (`/upload/v1beta/files`), polling until `ACTIVE`,
   native dynamic video + original audio analysis, and automatic remote file cleanup (`DELETE`) afterwards.
@@ -17,9 +17,10 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 from PIL import Image
@@ -37,6 +38,82 @@ GEMINI_API_BASE = "https://generativelanguage.googleapis.com"
 GEMINI_WEB_URL: str = "https://gemini.google.com/app"
 GOOGLE_AI_STUDIO_URL: str = "https://aistudio.google.com/prompts/new_chat"
 DEFAULT_GEMINI_MODEL: str = "gemini-3-flash-preview"
+
+_KEY_POOL_LOCK = threading.Lock()
+_KEY_RR_IDX = 0
+_KEY_COOLDOWN_UNTIL: Dict[str, float] = {}
+
+
+def resolve_gemini_key_pool(config: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Merge primary gemini_api_key + optional backup gemini_api_keys (newline/comma-separated) into a deduplicated pool."""
+    cfg = config or {}
+    raw_items: List[str] = []
+    primary = str(cfg.get("gemini_api_key") or "").strip()
+    if primary:
+        raw_items.append(primary)
+    extra = cfg.get("gemini_api_keys")
+    if isinstance(extra, list):
+        raw_items.extend(str(x or "").strip() for x in extra)
+    elif isinstance(extra, str) and extra.strip():
+        raw_items.extend(x.strip() for x in re.split(r"[\r\n,;]+", extra) if x.strip())
+    out: List[str] = []
+    seen = set()
+    for k in raw_items:
+        if k and k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
+def pick_gemini_api_key(
+    config: Optional[Dict[str, Any]] = None,
+    exclude_keys: Optional[set] = None,
+) -> str:
+    """Thread-safe round-robin Gemini API key picker that skips keys cooling down from HTTP 429 or already tried."""
+    global _KEY_RR_IDX
+    pool = resolve_gemini_key_pool(config)
+    if not pool:
+        return ""
+    excl = exclude_keys or set()
+    candidates = [(idx, k) for idx, k in enumerate(pool) if k not in excl]
+    if not candidates:
+        return ""
+    if len(candidates) == 1:
+        idx, cand = candidates[0]
+        with _KEY_POOL_LOCK:
+            _KEY_RR_IDX = (idx + 1) % len(pool)
+        return cand
+    now = time.time()
+    with _KEY_POOL_LOCK:
+        n = len(pool)
+        start = _KEY_RR_IDX % n
+        for offset in range(n):
+            idx = (start + offset) % n
+            cand = pool[idx]
+            if cand in excl:
+                continue
+            if float(_KEY_COOLDOWN_UNTIL.get(cand, 0.0)) <= now:
+                _KEY_RR_IDX = (idx + 1) % n
+                return cand
+        # All non-excluded keys cooling down: pick the one whose cooldown expires soonest
+        best_idx, best_key = min(candidates, key=lambda pair: float(_KEY_COOLDOWN_UNTIL.get(pair[1], 0.0)))
+        _KEY_RR_IDX = (best_idx + 1) % n
+        return best_key
+
+
+class GeminiRateLimitError(RuntimeError):
+    """Raised when Gemini Files API or generateContent returns HTTP 429 so caller can rotate API keys."""
+
+    def __init__(self, message: str, retry_delay: float = 15.0) -> None:
+        super().__init__(message)
+        self.retry_delay = retry_delay
+
+
+def mark_gemini_key_rate_limited(api_key: str, cooldown_sec: float = 25.0) -> None:
+    if not api_key:
+        return
+    with _KEY_POOL_LOCK:
+        _KEY_COOLDOWN_UNTIL[api_key] = time.time() + max(5.0, float(cooldown_sec))
 
 
 def mask_secret_key(key: str) -> str:
@@ -81,6 +158,10 @@ def resolve_gemini_proxy(config: Optional[Dict[str, Any]] = None) -> Optional[st
     return detect_macos_system_proxy()
 
 
+def _scrub_exc_str(exc: BaseException) -> str:
+    return re.sub(r"(https?|socks5h?)://[^/\s@]+@", r"\1://***@", str(exc))
+
+
 def redact_proxy_url(proxy_url: Optional[str]) -> str:
     """Strip embedded username/password credentials from a proxy URL before exposing in metadata."""
     raw = str(proxy_url or "").strip()
@@ -104,7 +185,8 @@ def redact_proxy_url(proxy_url: Optional[str]) -> str:
 def get_reserved_api_info(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Return safe public status metadata (never exposes raw API key or proxy credentials)."""
     cfg = config or {}
-    key = str(cfg.get("gemini_api_key") or "").strip()
+    pool = resolve_gemini_key_pool(cfg)
+    key = pool[0] if pool else ""
     model = str(cfg.get("gemini_model") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
     proxy_url = resolve_gemini_proxy(cfg)
     active = cfg.get("analysis_mode") in ("gemini_api", "smart_dual") and bool(key)
@@ -112,6 +194,8 @@ def get_reserved_api_info(config: Optional[Dict[str, Any]] = None) -> Dict[str, 
         "enabled": active,
         "configured": bool(key),
         "masked_key": mask_secret_key(key),
+        "key_pool_count": len(pool),
+        "masked_extra_keys": [mask_secret_key(k) for k in pool[1:]],
         "model": model,
         "default_model": DEFAULT_GEMINI_MODEL,
         "detected_proxy": redact_proxy_url(proxy_url),
@@ -132,7 +216,7 @@ def test_gemini_api_connection(
     model: str = DEFAULT_GEMINI_MODEL,
     proxy_override: str = "",
 ) -> Dict[str, Any]:
-    """Verify Google AI Studio API key, measure latency, and return callable Gemini models."""
+    """Verify Google AI Studio key (`AQ.` or `AIza`), measure latency, and return callable Gemini models."""
     clean_key = (api_key or "").strip()
     if not clean_key:
         return {"ok": False, "error": "请先填写 Google AI Studio API 密钥。"}
@@ -190,7 +274,7 @@ def test_gemini_api_connection(
                     "ok": True,
                     "model": target_model,
                     "latency_ms": latency_ms,
-                    "proxy": proxy_url or "直连",
+                    "proxy": redact_proxy_url(proxy_url) or "直连",
                     "models": ordered[:10],
                     "hint": "已验证支持原生 MP4 视频 + 原声音轨直传拆解（免费层推荐 gemini-3-flash-preview）。",
                 }
@@ -217,7 +301,7 @@ def test_gemini_api_connection(
     except Exception as exc:
         return {
             "ok": False,
-            "error": f"连接 Google Gemini 接口超时或失败（当前代理：{proxy_url or '未检测到代理'}）：{exc}",
+            "error": f"连接 Google Gemini 接口超时或失败（当前代理：{redact_proxy_url(proxy_url) or '未检测到代理'}）：{_scrub_exc_str(exc)}",
         }
 
 
@@ -262,6 +346,13 @@ def _upload_media_to_gemini_files(
             },
             json={"file": {"display_name": media_path.name[:60]}},
         )
+        if init_r.status_code == 429:
+            m_delay = re.search(r'"retryDelay"\s*:\s*"(\d+)', init_r.text)
+            wait_s = min(28.0, max(12.0, float(m_delay.group(1)) + 1.5)) if m_delay else 18.0
+            raise GeminiRateLimitError(
+                f"初始化 Gemini 视频上传触发限流（HTTP 429）：{init_r.text[:180]}",
+                retry_delay=wait_s,
+            )
         if init_r.status_code >= 400:
             raise RuntimeError(f"初始化 Gemini 视频上传失败（HTTP {init_r.status_code}）：{init_r.text[:220]}")
 
@@ -286,6 +377,13 @@ def _upload_media_to_gemini_files(
             },
             content=_iter_file_chunks(media_path),
         )
+        if up_r.status_code == 429:
+            m_delay = re.search(r'"retryDelay"\s*:\s*"(\d+)', up_r.text)
+            wait_s = min(28.0, max(12.0, float(m_delay.group(1)) + 1.5)) if m_delay else 18.0
+            raise GeminiRateLimitError(
+                f"上传视频数据触发限流（HTTP 429）：{up_r.text[:180]}",
+                retry_delay=wait_s,
+            )
         if up_r.status_code >= 400:
             raise RuntimeError(f"上传视频数据失败（HTTP {up_r.status_code}）：{up_r.text[:220]}")
 
@@ -366,10 +464,11 @@ def analyze_media_with_gemini_api(
     is_douyin_mode: bool = False,
     douyin_meta: Optional[Dict[str, Any]] = None,
     progress_cb: Optional[Callable[[int, str, Optional[Dict[str, Any]]], None]] = None,
+    product_context_note: str = "",
 ) -> Dict[str, Any]:
     """Upload full original MP4 (or image) to Gemini API and produce normalized Buying-Ad or Douyin teardown."""
-    api_key = str((config or {}).get("gemini_api_key") or "").strip()
-    if not api_key:
+    pool = resolve_gemini_key_pool(config)
+    if not pool:
         return {"ok": False, "error": "尚未填写 Google AI Studio API 密钥，请在右上角「引擎设置」中填入。"}
 
     primary_model = str((config or {}).get("gemini_model") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
@@ -419,160 +518,207 @@ def analyze_media_with_gemini_api(
             duration=duration,
         )
     full_prompt = base_prompt + anchor_guide
+    if product_context_note and product_context_note.strip():
+        full_prompt = full_prompt + "\n\n" + product_context_note.strip()
     default_vo = (transcript_info or {}).get("voiceover_mode") or "原片音画直传"
 
-    remote_file: Optional[Dict[str, str]] = None
-    try:
-        remote_file = _upload_media_to_gemini_files(media_path, api_key, proxy_url, progress_cb=progress_cb)
+    candidate_models: List[str] = [primary_model]
+    if DEFAULT_GEMINI_MODEL not in candidate_models:
+        candidate_models.append(DEFAULT_GEMINI_MODEL)
+    if "gemini-3.1-flash-lite-preview" not in candidate_models:
+        candidate_models.append("gemini-3.1-flash-lite-preview")
 
-        # Ordered unique candidate models; primary_model gets up to 3 attempts for transient 429/5xx,
-        # while HTTP 400 downgrades thinkingConfig ONCE instead of blindly retrying identical params 3x.
-        candidate_models: List[str] = [primary_model]
-        if DEFAULT_GEMINI_MODEL not in candidate_models:
-            candidate_models.append(DEFAULT_GEMINI_MODEL)
-        if "gemini-3.1-flash-lite-preview" not in candidate_models:
-            candidate_models.append("gemini-3.1-flash-lite-preview")
+    last_err = ""
+    retries_used = 0
+    call_step = 0
+    tried_keys: set = set()
+    max_key_rounds = max(1, min(len(pool), 4))
 
-        last_err = ""
-        retries_used = 0
-        call_step = 0
-        for m_idx, m_name in enumerate(candidate_models):
-            use_thinking = (m_name != "gemini-3.1-flash-lite-preview") and m_name.startswith("gemini-3")
-            thinking_downgraded = False
-            max_attempts = 3 if m_name == primary_model else 1
-            attempt = 0
+    for _key_round in range(max_key_rounds):
+        api_key = pick_gemini_api_key(config, exclude_keys=tried_keys)
+        if not api_key:
+            break
+        tried_keys.add(api_key)
+        has_backup_key = (_key_round + 1) < max_key_rounds and len(tried_keys) < len(pool)
+        remote_file: Optional[Dict[str, str]] = None
+        rotated_to_next_key = False
+        try:
+            try:
+                remote_file = _upload_media_to_gemini_files(media_path, api_key, proxy_url, progress_cb=progress_cb)
+            except GeminiRateLimitError as rl_exc:
+                mark_gemini_key_rate_limited(api_key, cooldown_sec=rl_exc.retry_delay + 5.0)
+                last_err = str(rl_exc)
+                if has_backup_key:
+                    retries_used += 1
+                    if progress_cb:
+                        progress_cb(30, "当前 Gemini Key 上传触发限流，正在毫秒切换备用 Key 重试…", {"retry_count": retries_used})
+                    continue
+                time.sleep(min(15.0, rl_exc.retry_delay))
+                remote_file = _upload_media_to_gemini_files(media_path, api_key, proxy_url, progress_cb=progress_cb)
 
-            while attempt < max_attempts:
-                if progress_cb:
-                    mode_lbl = "抖音爆款起量逻辑" if is_douyin_mode else "买量画面核验与转化逻辑"
-                    progress_cb(
-                        56 + min(30, call_step * 8),
-                        f"正在由 Gemini ({m_name}) 结合原片音轨与高清分镜板深度拆解{mode_lbl}…",
-                        {"retry_count": retries_used},
-                    )
-                call_step += 1
-                req_parts: List[Dict[str, Any]] = [
-                    {
-                        "fileData": {
-                            "mimeType": remote_file["mime_type"],
-                            "fileUri": remote_file["uri"],
-                        }
-                    },
-                    *inline_sheet_parts,
-                    {"text": full_prompt},
-                ]
-                gen_cfg: Dict[str, Any] = {
-                    "temperature": 0.2,
-                    "maxOutputTokens": 16384 if use_thinking else 8192,
-                    "responseMimeType": "application/json",
-                }
-                if use_thinking:
-                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 4096}
+            for m_idx, m_name in enumerate(candidate_models):
+                use_thinking = (m_name != "gemini-3.1-flash-lite-preview") and m_name.startswith("gemini-3")
+                thinking_downgraded = False
+                max_attempts = 3 if m_name == primary_model else 1
+                attempt = 0
 
-                with _make_httpx_client(timeout_sec=210.0, proxy_url=proxy_url) as cl:
-                    gen_r = cl.post(
-                        f"{GEMINI_API_BASE}/v1beta/models/{m_name}:generateContent",
-                        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                        json={
-                            "contents": [{"role": "user", "parts": req_parts}],
-                            "generationConfig": gen_cfg,
+                while attempt < max_attempts:
+                    if progress_cb:
+                        mode_lbl = "抖音爆款起量逻辑" if is_douyin_mode else "买量画面核验与转化逻辑"
+                        progress_cb(
+                            56 + min(30, call_step * 8),
+                            f"正在由 Gemini ({m_name}) 结合原片音轨与高清分镜板深度拆解{mode_lbl}…",
+                            {"retry_count": retries_used},
+                        )
+                    call_step += 1
+                    req_parts: List[Dict[str, Any]] = [
+                        {
+                            "fileData": {
+                                "mimeType": remote_file["mime_type"],
+                                "fileUri": remote_file["uri"],
+                            }
                         },
-                    )
+                        *inline_sheet_parts,
+                        {"text": full_prompt},
+                    ]
+                    gen_cfg: Dict[str, Any] = {
+                        "temperature": 0.2,
+                        "maxOutputTokens": 16384 if use_thinking else 8192,
+                        "responseMimeType": "application/json",
+                    }
+                    if use_thinking:
+                        gen_cfg["thinkingConfig"] = {"thinkingBudget": 4096}
 
-                if gen_r.status_code >= 400:
-                    last_err = f"{m_name} 返回 HTTP {gen_r.status_code}：{gen_r.text[:220]}"
-                    if gen_r.status_code in (401, 403):
-                        return {"ok": False, "model": m_name, "error": last_err}
-                    if gen_r.status_code == 400:
-                        if use_thinking and not thinking_downgraded:
-                            use_thinking = False
-                            thinking_downgraded = True
-                            retries_used += 1
-                            if progress_cb:
-                                progress_cb(
-                                    60,
-                                    f"模型 {m_name} 不兼容当前 thinkingConfig 参数，已降级关闭思考预算重试一次…",
-                                    {"retry_count": retries_used},
-                                )
-                            continue
-                        # Do not blindly repeat identical HTTP 400 parameters; advance to next fallback model if any
-                        if m_idx + 1 < len(candidate_models):
-                            retries_used += 1
-                        break
-                    if gen_r.status_code == 404:
-                        if m_idx + 1 < len(candidate_models):
-                            retries_used += 1
-                        break
-                    if gen_r.status_code in (429, 500, 503):
-                        attempt += 1
-                        has_same_retry = attempt < max_attempts
-                        has_next_model = m_idx + 1 < len(candidate_models)
-                        if has_same_retry or has_next_model:
-                            retries_used += 1
-                            wait_s = 2.5
-                            if gen_r.status_code == 429 and has_same_retry:
-                                m_delay = re.search(r'"retryDelay"\s*:\s*"(\d+)', gen_r.text)
-                                wait_s = min(28.0, max(12.0, float(m_delay.group(1)) + 1.5)) if m_delay else 15.0
+                    with _make_httpx_client(timeout_sec=210.0, proxy_url=proxy_url) as cl:
+                        gen_r = cl.post(
+                            f"{GEMINI_API_BASE}/v1beta/models/{m_name}:generateContent",
+                            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                            json={
+                                "contents": [{"role": "user", "parts": req_parts}],
+                                "generationConfig": gen_cfg,
+                            },
+                        )
+
+                    if gen_r.status_code >= 400:
+                        last_err = f"{m_name} 返回 HTTP {gen_r.status_code}：{gen_r.text[:220]}"
+                        if gen_r.status_code in (401, 403):
+                            mark_gemini_key_rate_limited(api_key, cooldown_sec=120.0)
+                            if has_backup_key:
+                                retries_used += 1
+                                rotated_to_next_key = True
+                                break
+                            return {"ok": False, "model": m_name, "error": last_err}
+                        if gen_r.status_code == 400:
+                            if use_thinking and not thinking_downgraded:
+                                use_thinking = False
+                                thinking_downgraded = True
+                                retries_used += 1
                                 if progress_cb:
                                     progress_cb(
-                                        62,
-                                        f"触发 Google 免费层每分钟速率限制，等待 {int(wait_s)}s 冷却后继续使用满血 {m_name}…",
+                                        60,
+                                        f"模型 {m_name} 不兼容当前 thinkingConfig 参数，已降级关闭思考预算重试一次…",
                                         {"retry_count": retries_used},
                                     )
-                            time.sleep(wait_s)
-                            if has_same_retry:
                                 continue
+                            if m_idx + 1 < len(candidate_models):
+                                retries_used += 1
+                            break
+                        if gen_r.status_code == 404:
+                            if m_idx + 1 < len(candidate_models):
+                                retries_used += 1
+                            break
+                        if gen_r.status_code in (429, 500, 503):
+                            if gen_r.status_code == 429:
+                                m_delay = re.search(r'"retryDelay"\s*:\s*"(\d+)', gen_r.text)
+                                wait_s = min(28.0, max(12.0, float(m_delay.group(1)) + 1.5)) if m_delay else 15.0
+                                mark_gemini_key_rate_limited(api_key, cooldown_sec=wait_s + 5.0)
+                                # If another Gemini Key is available in the pool, rotate IMMEDIATELY instead of sleeping!
+                                if has_backup_key:
+                                    retries_used += 1
+                                    if progress_cb:
+                                        progress_cb(
+                                            58,
+                                            f"当前 Key 触发限流（429），正在切换备用 Gemini Key 极速重传分析…",
+                                            {"retry_count": retries_used},
+                                        )
+                                    rotated_to_next_key = True
+                                    break
+                            else:
+                                wait_s = 2.5
+
+                            attempt += 1
+                            has_same_retry = attempt < max_attempts
+                            has_next_model = m_idx + 1 < len(candidate_models)
+                            if has_same_retry or has_next_model:
+                                retries_used += 1
+                                if gen_r.status_code == 429 and has_same_retry and progress_cb:
+                                    progress_cb(
+                                        62,
+                                        f"触发 Google API 每分钟速率限制，等待 {int(wait_s)}s 冷却后继续使用满血 {m_name}…",
+                                        {"retry_count": retries_used},
+                                    )
+                                time.sleep(wait_s)
+                                if has_same_retry:
+                                    continue
+                            break
                         break
+
+                    resp_data = gen_r.json()
+                    raw_text = _extract_gemini_response_text(resp_data)
+                    parsed = _extract_json_object(raw_text)
+                    if not parsed or not parsed.get("segments"):
+                        last_err = f"{m_name} 返回内容未包含有效结构化分段。"
+                        attempt += 1
+                        if attempt < max_attempts:
+                            retries_used += 1
+                            continue
+                        if m_idx + 1 < len(candidate_models):
+                            retries_used += 1
+                        break
+
+                    normalized = (
+                        _normalize_douyin_viral_report(parsed, default_vo)
+                        if is_douyin_mode
+                        else _normalize_codex_report(parsed, default_vo)
+                    )
+                    if not normalized.get("segments"):
+                        last_err = f"{m_name} 归一化后的分段为空，准备重试。"
+                        attempt += 1
+                        if attempt < max_attempts:
+                            retries_used += 1
+                            continue
+                        if m_idx + 1 < len(candidate_models):
+                            retries_used += 1
+                        break
+                    if progress_cb:
+                        progress_cb(94, "Gemini 原生视频拆解完成，正在绑定时间轴缩略图…", {"retry_count": retries_used})
+
+                    return {
+                        "ok": True,
+                        "model": m_name,
+                        "retry_count": retries_used,
+                        "elapsed_sec": round(time.time() - t0, 2),
+                        "data": normalized,
+                    }
+
+                if rotated_to_next_key:
                     break
 
-                resp_data = gen_r.json()
-                raw_text = _extract_gemini_response_text(resp_data)
-                parsed = _extract_json_object(raw_text)
-                if not parsed or not parsed.get("segments"):
-                    last_err = f"{m_name} 返回内容未包含有效结构化分段。"
-                    attempt += 1
-                    if attempt < max_attempts:
-                        retries_used += 1
-                        continue
-                    if m_idx + 1 < len(candidate_models):
-                        retries_used += 1
-                    break
+            if not rotated_to_next_key:
+                break
+        except Exception as exc:
+            last_err = f"Gemini 原生视频分析异常：{_scrub_exc_str(exc)}"
+            if not has_backup_key:
+                return {"ok": False, "model": primary_model, "error": last_err}
+        finally:
+            if remote_file and remote_file.get("name"):
+                _delete_gemini_remote_file(remote_file["name"], api_key, proxy_url)
 
-                normalized = (
-                    _normalize_douyin_viral_report(parsed, default_vo)
-                    if is_douyin_mode
-                    else _normalize_codex_report(parsed, default_vo)
-                )
-                if not normalized.get("segments"):
-                    last_err = f"{m_name} 归一化后的分段为空，准备重试。"
-                    attempt += 1
-                    if attempt < max_attempts:
-                        retries_used += 1
-                        continue
-                    if m_idx + 1 < len(candidate_models):
-                        retries_used += 1
-                    break
-                if progress_cb:
-                    progress_cb(94, "Gemini 原生视频拆解完成，正在绑定时间轴缩略图…", {"retry_count": retries_used})
-
-                return {
-                    "ok": True,
-                    "model": m_name,
-                    "retry_count": retries_used,
-                    "elapsed_sec": round(time.time() - t0, 2),
-                    "data": normalized,
-                }
-
-        return {"ok": False, "model": primary_model, "error": last_err or "Gemini 原生视频分析未成功返回结果。"}
-    except Exception as exc:
-        return {"ok": False, "model": primary_model, "error": f"Gemini 原生视频分析异常：{exc}"}
-    finally:
-        if remote_file and remote_file.get("name"):
-            _delete_gemini_remote_file(remote_file["name"], api_key, proxy_url)
+    return {"ok": False, "model": primary_model, "error": last_err or "Gemini 原生视频分析未成功返回结果。"}
 
 
 _AD_TEXT_STRONG_RE = re.compile(
-    r"仙侠RPG示例|示例项目|微信小游戏|抖音小游戏|小游戏|不用下载|点开即玩|即点即玩|点击下方|点击左下角|点击右下角|"
+    r"示例仙侠RPG|新的开始|微信小游戏|抖音小游戏|小游戏|不用下载|点开即玩|即点即玩|点击下方|点击左下角|点击右下角|"
     r"立即下载|立即体验|开始游戏|来试试|免费试玩|礼包码|兑换码|激活码|VIP\s*\d+|SVIP|\d+\s*连抽|千抽|百抽|"
     r"开局送|上线送|送SSR|送神装|高爆率|超高爆率|零氪|微氪|首充|不肝不氪|正版授权|手游|新游|公测|删档|内测",
     re.IGNORECASE,
@@ -713,7 +859,7 @@ def classify_video_content_mode(
                 ad_score += 4
 
             # Lightweight Gemini 3 Flash visual arbiter (~1s inline thumbnail check)
-            api_key = str((config or {}).get("gemini_api_key") or "").strip()
+            api_key = pick_gemini_api_key(config)
             if api_key and probe_imgs:
                 try:
                     parts_in: List[Dict[str, Any]] = []
@@ -735,18 +881,29 @@ def classify_video_content_mode(
                     })
                     proxy_url = resolve_gemini_proxy(config)
                     with _make_httpx_client(timeout_sec=12.0, proxy_url=proxy_url) as cl:
-                        r = cl.post(
-                            f"{GEMINI_API_BASE}/v1beta/models/gemini-3.1-flash-lite-preview:generateContent",
-                            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                            json={
-                                "contents": [{"role": "user", "parts": parts_in}],
-                                "generationConfig": {"temperature": 0.0, "maxOutputTokens": 40, "responseMimeType": "application/json"},
-                            },
-                        )
-                        if r.status_code == 200:
-                            obj = _extract_json_object(_extract_gemini_response_text(r.json()))
-                            if obj and obj.get("mode") in ("buying_ad", "douyin_viral"):
-                                return str(obj["mode"])
+                        tried_cls: set = set()
+                        for _ in range(2):
+                            cur_k = pick_gemini_api_key(config, exclude_keys=tried_cls)
+                            if not cur_k:
+                                break
+                            tried_cls.add(cur_k)
+                            r = cl.post(
+                                f"{GEMINI_API_BASE}/v1beta/models/gemini-3.1-flash-lite-preview:generateContent",
+                                headers={"x-goog-api-key": cur_k, "Content-Type": "application/json"},
+                                json={
+                                    "contents": [{"role": "user", "parts": parts_in}],
+                                    "generationConfig": {"temperature": 0.0, "maxOutputTokens": 40, "responseMimeType": "application/json"},
+                                },
+                            )
+                            if r.status_code == 200:
+                                obj = _extract_json_object(_extract_gemini_response_text(r.json()))
+                                if obj and obj.get("mode") in ("buying_ad", "douyin_viral"):
+                                    return str(obj["mode"])
+                                break
+                            if r.status_code == 429:
+                                mark_gemini_key_rate_limited(cur_k, cooldown_sec=20.0)
+                                continue
+                            break
                 except Exception:
                     pass
 

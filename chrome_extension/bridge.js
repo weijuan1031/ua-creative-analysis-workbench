@@ -14,9 +14,19 @@
     return;
   }
 
-  const EXT_VERSION = "1.2.2";
+  const EXT_VERSION =
+    (typeof chrome !== "undefined" &&
+      chrome.runtime &&
+      typeof chrome.runtime.getManifest === "function" &&
+      chrome.runtime.getManifest().version) ||
+    "1.2.7";
   const serverOrigin = location.origin;
   let activated = false;
+
+  function sanitizeAssetSource(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    return s === "zeus" || s === "mkt" || s === "auto" ? s : "auto";
+  }
 
   function hasWorkbenchMeta() {
     const meta = document.querySelector('meta[name="xj-workbench"]');
@@ -45,37 +55,146 @@
         return;
       }
 
-      if (event.data.type === "XJ_FETCH_AND_ANALYZE" || event.data.type === "XJ_MKT_SEARCH_AND_ANALYZE") {
-        const isSearch = event.data.type === "XJ_MKT_SEARCH_AND_ANALYZE";
-        const { requestId, url, searchQuery, formFields } = event.data;
+      if (event.data.type === "XJ_EXT_SYNC_TOKEN") {
+        const tok = String(event.data.token || "").trim();
+        if (tok) {
+          try {
+            chrome.runtime.sendMessage({ type: "SYNC_EXT_TOKEN", token: tok, serverOrigin }, () => {
+              void chrome.runtime.lastError;
+            });
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      if (event.data.type === "XJ_EXT_CLEAR_TOKEN") {
         try {
-          chrome.runtime.sendMessage(
-            isSearch
-              ? { type: "MKT_SEARCH_AND_ANALYZE", requestId, searchQuery, formFields, serverOrigin }
-              : { type: "FETCH_AND_ANALYZE", requestId, url, formFields, serverOrigin },
-            (response) => {
-              if (chrome.runtime.lastError) {
-                window.postMessage(
-                  {
-                    type: "XJ_FETCH_RESULT",
-                    requestId,
-                    ok: false,
-                    error: "扩展通信失败：" + chrome.runtime.lastError.message,
-                  },
-                  serverOrigin
-                );
-                return;
-              }
+          chrome.runtime.sendMessage({ type: "CLEAR_EXT_TOKEN", serverOrigin }, () => {
+            void chrome.runtime.lastError;
+          });
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (event.data.type === "XJ_EXT_OPEN_EXTENSIONS_PAGE") {
+        const { requestId } = event.data;
+        try {
+          chrome.runtime.sendMessage({ type: "OPEN_EXTENSIONS_PAGE", serverOrigin }, (response) => {
+            void chrome.runtime.lastError;
+            if (requestId) {
               window.postMessage(
                 {
-                  type: "XJ_FETCH_RESULT",
+                  type: "XJ_EXT_OPEN_EXTENSIONS_ACK",
                   requestId,
-                  ...(response || { ok: false, error: "扩展未返回结果" }),
+                  ok: Boolean(response && response.ok),
                 },
                 serverOrigin
               );
             }
+          });
+        } catch {
+          if (requestId) {
+            window.postMessage({ type: "XJ_EXT_OPEN_EXTENSIONS_ACK", requestId, ok: false }, serverOrigin);
+          }
+        }
+        return;
+      }
+
+      if (event.data.type === "XJ_EXT_RESET_AUTH") {
+        const { requestId, platform } = event.data;
+        const cleanPlat = String(platform || "all").trim().toLowerCase();
+        try {
+          chrome.runtime.sendMessage(
+            { type: "RESET_AUTH_CIRCUIT", platform: cleanPlat, serverOrigin },
+            (response) => {
+              void chrome.runtime.lastError;
+              if (requestId) {
+                window.postMessage(
+                  {
+                    type: "XJ_EXT_RESET_AUTH_ACK",
+                    requestId,
+                    ok: Boolean(response && response.ok),
+                  },
+                  serverOrigin
+                );
+              }
+            }
           );
+        } catch {
+          if (requestId) {
+            window.postMessage({ type: "XJ_EXT_RESET_AUTH_ACK", requestId, ok: false }, serverOrigin);
+          }
+        }
+        return;
+      }
+
+      if (
+        event.data.type === "XJ_FETCH_AND_ANALYZE" ||
+        event.data.type === "XJ_MKT_SEARCH_AND_ANALYZE" ||
+        event.data.type === "XJ_BATCH_FETCH_ITEM"
+      ) {
+        const isSearch = event.data.type === "XJ_MKT_SEARCH_AND_ANALYZE";
+        const { requestId, url, searchQuery, formFields, batchId } = event.data;
+        const cleanFormFields = formFields && typeof formFields === "object" ? { ...formFields } : {};
+        const assetSource = sanitizeAssetSource(
+          event.data.assetSource || cleanFormFields.asset_source || cleanFormFields.assetSource
+        );
+        cleanFormFields.asset_source = assetSource;
+        if (batchId && !cleanFormFields.batch_id) {
+          cleanFormFields.batch_id = String(batchId);
+        }
+
+        const resetAuthCircuit = Boolean(
+          event.data.resetAuthCircuit || String(cleanFormFields.reset_auth_circuit || "") === "1"
+        );
+        const payload = isSearch
+          ? {
+              type: "MKT_SEARCH_AND_ANALYZE",
+              requestId,
+              searchQuery,
+              assetSource,
+              resetAuthCircuit,
+              formFields: cleanFormFields,
+              serverOrigin,
+            }
+          : {
+              type: "FETCH_AND_ANALYZE",
+              requestId,
+              url: url || searchQuery || "",
+              searchQuery: searchQuery || "",
+              assetSource,
+              resetAuthCircuit,
+              formFields: cleanFormFields,
+              serverOrigin,
+            };
+
+        try {
+          chrome.runtime.sendMessage(payload, (response) => {
+            if (chrome.runtime.lastError) {
+              window.postMessage(
+                {
+                  type: "XJ_FETCH_RESULT",
+                  requestId,
+                  ok: false,
+                  error: "扩展通信失败：" + chrome.runtime.lastError.message,
+                },
+                serverOrigin
+              );
+              return;
+            }
+            window.postMessage(
+              {
+                type: "XJ_FETCH_RESULT",
+                requestId,
+                ...(response || { ok: false, error: "扩展未返回结果" }),
+              },
+              serverOrigin
+            );
+          });
         } catch (err) {
           window.postMessage(
             {

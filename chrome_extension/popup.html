@@ -49,6 +49,20 @@
       color: #0f766e;
       margin-bottom: 6px;
     }
+    .badge-warn {
+      background: #fff7ed;
+      color: #c2410c;
+    }
+    .ver-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .ver-row .badge {
+      margin-bottom: 0;
+    }
     .origin-label {
       font-size: 11px;
       color: #6b7280;
@@ -116,13 +130,24 @@
     <div class="logo">剑</div>
     <div>
       <div class="title">创意买量拉片工作台 · 浏览器伴侣</div>
-      <div class="sub">v1.2.2 · 共用当前登录态 · 工作台来源安全绑定</div>
+      <div class="sub" id="extVerSub">v1.2.7 · 支持 MKT / 宙斯双后台 · 一键更新直达扩展页</div>
     </div>
   </div>
 
   <div class="card">
     <div id="mediaBadge" class="badge">正在检测当前页面视频…</div>
     <div id="tabTitle">读取中…</div>
+  </div>
+
+  <div class="card">
+    <div class="ver-row">
+      <span class="origin-label" style="margin-bottom:0;">伴侣插件版本与快捷更新</span>
+      <span id="updateStatusBadge" class="badge">当前 v1.2.7</span>
+    </div>
+    <div class="origin-actions">
+      <button id="downloadZipBtn" class="btn-mini primary" title="直接从已绑定的工作台下载最新伴侣压缩包">下载最新伴侣 (.zip)</button>
+      <button id="openExtensionsBtn" class="btn-mini" title="一键打开或聚焦 Chrome 扩展程序管理页">打开扩展程序页 ↗</button>
+    </div>
   </div>
 
   <div class="card">

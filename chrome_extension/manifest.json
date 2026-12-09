@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "创意买量拉片工作台 · 浏览器伴侣",
-  "version": "1.2.2",
-  "description": "共用当前 Chrome 的 MKT 登录态，经安全校验与显式绑定后支持本机或公司局域网工作台自动搜索拉片。",
+  "version": "1.2.7",
+  "description": "共用当前 Chrome 的 MKT 与宙斯（Zeus）双后台登录态，经安全校验与显式绑定后支持本机或公司局域网工作台自动搜索拉片。",
   "permissions": [
     "tabs",
     "scripting",
@@ -15,6 +15,8 @@
     "http://localhost:8765/*",
     "http://127.0.0.1:8766/*",
     "http://localhost:8766/*",
+    "https://zeus.example.com/*",
+    "https://cdn.example.com/*",
     "https://*/*",
     "http://*/*"
   ],

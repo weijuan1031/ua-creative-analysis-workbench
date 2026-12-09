@@ -6,7 +6,7 @@ set "XJ_PORT=8765"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 set "XIANJIAN_ALLOW_LAN=1"
-set "XIANJIAN_WORKERS=4"
+set "XIANJIAN_WORKERS=6"
 set "XIANJIAN_PORT=%XJ_PORT%"
 set "XIANJIAN_ENABLE_BATCH=1"
 title 创意买量拉片工作台 · 公司局域网 4 路并发主机服务

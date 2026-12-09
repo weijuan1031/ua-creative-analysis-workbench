@@ -16,7 +16,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261208b" />
+  <link rel="stylesheet" href="/static/style.css?v=20261209b" />
 </head>
 <body>
   <!-- Full-window drag overlay -->
@@ -47,9 +47,9 @@
       <div id="topbarSearchMount" class="topbar-search-mount hidden"></div>
 
       <div class="topbar-right">
-        <button id="extStatusBtn" class="status-chip clickable" type="button" title="Chrome 伴侣扩展状态">
+        <button id="extStatusBtn" class="status-chip clickable" type="button" title="Chrome 双后台伴侣扩展状态（MKT / 宙斯）">
           <span id="extStatusDot" class="status-dot dot-warn"></span>
-          <span id="extStatusText">MKT 伴侣</span>
+          <span id="extStatusText">双后台伴侣</span>
         </button>
         <button id="ollamaStatusBtn" class="status-chip clickable" type="button" title="当前视觉诊断引擎">
           <span id="engineStatusDot" class="status-dot dot-brand"></span>
@@ -68,9 +68,14 @@
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/></svg>
           <span>历史记录</span>
         </button>
-        <button id="settingsBtn" class="nav-btn nav-btn-primary" type="button">
+        <button id="settingsBtn" class="nav-btn nav-btn-primary hidden" type="button">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.4" fill="currentColor"/></svg>
           <span>引擎设置</span>
+        </button>
+        <button id="userProfileBtn" class="user-profile-chip hidden" type="button" title="账号信息、密码修改、切换账号与团队管理">
+          <span id="userProfileAvatar" class="user-avatar-dot">我</span>
+          <span id="userProfileName" class="user-profile-name">未登录</span>
+          <span id="userProfileTeam" class="user-profile-team"></span>
         </button>
       </div>
     </div>
@@ -81,7 +86,7 @@
     <section id="searchSection" class="search-section hero-mode">
       <div class="hero-copy">
         <div class="hero-eyebrow">创意诊断 · 买量素材与抖音爆款工作台</div>
-        <h1>输入设计 ID、MKT 链接、抖音视频链接或拖入 MP4，快速完成结构化拆解</h1>
+        <h1>输入设计 ID（MKT / 宙斯）、链接或拖入 MP4，快速完成结构化拆解</h1>
         <p>买量模式聚焦前 3 秒钩子与转化节奏；抖音模式采用粗粒度抽帧，重点拆解前 10 秒吸睛机制、真实高赞热评爆梗、用户心理与起量逻辑。</p>
       </div>
 
@@ -109,8 +114,18 @@
               id="queryInput"
               type="text"
               autocomplete="off"
-              placeholder="输入设计 ID、MKT 网址、抖音分享链接（v.douyin.com…），或拖入本地 MP4…"
+              placeholder="输入设计 ID（MKT / 宙斯，如 zeus:200001）、链接或拖入本地 MP4…"
             />
+            <select id="assetSourceSelect" class="asset-source-select" autocomplete="off" aria-label="素材后台来源" title="查询纯数字设计 ID 时请手动选择后台：MKT 后台 / 宙斯后台（二选一）">
+              <option value="" disabled selected>选后台</option>
+              <option value="mkt">MKT 后台</option>
+              <option value="zeus">宙斯后台</option>
+            </select>
+            <select id="singleVisSelect" class="asset-source-select" aria-label="本次分析可见范围" title="本次单条分析的可见范围：仅自己 / 本组可见 / 全组公开">
+              <option value="private">仅自己</option>
+              <option value="team">本组可见</option>
+              <option value="public">全组公开</option>
+            </select>
             <label class="upload-pill" title="选择本地视频或图片素材">
               <input id="fileInput" type="file" accept="video/*,image/*" hidden />
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 10.2v2.5a1.3 1.3 0 0 1-1.3 1.3H3.3A1.3 1.3 0 0 1 2 12.7v-2.5"/><polyline points="11 5.5 8 2.5 5 5.5"/><line x1="8" y1="2.5" x2="8" y2="10.2"/></svg>
@@ -134,20 +149,28 @@
           <span>批量输 ID 后台跑 · 建分享会合集</span>
         </button>
         <span class="sample-label">示范快检：</span>
-        <button type="button" class="chip-btn" data-demo="100002">
-          <span class="tag-code mono-num">100002</span>
+        <button type="button" class="chip-btn" data-demo="100001">
+          <span class="tag-code mono-num">100001</span>
           <span>隐藏路线解说</span>
         </button>
-        <button type="button" class="chip-btn" data-demo="demo_arena">
-          <span class="tag-code mono-num">100001</span>
-          <span>擂台比武 · 紫衣侠女飞踹</span>
+        <button type="button" class="chip-btn" data-demo="biwuzhaoqin">
+          <span class="tag-code mono-num">100002</span>
+          <span>比武招亲 · 紫衣侠女强冲突</span>
         </button>
       </div>
 
       <!-- Review Collections / Sharing Meeting Groups -->
       <div id="homeBatchesSection" class="home-batches-section hidden">
         <div class="home-recent-head">
-          <span class="home-recent-title">复盘合集 · 分享会直投</span>
+          <div class="home-head-left-group">
+            <span class="home-recent-title">复盘合集 · 分享会直投</span>
+            <div id="homeBatchScopeBar" class="scope-seg-bar" role="tablist" aria-label="合集可见范围筛选">
+              <button type="button" class="scope-seg-btn is-active" data-home-scope="all">全部可见</button>
+              <button type="button" class="scope-seg-btn" data-home-scope="public">全组公开</button>
+              <button type="button" class="scope-seg-btn" data-home-scope="team">组内分享</button>
+              <button type="button" class="scope-seg-btn" data-home-scope="private">我的私人</button>
+            </div>
+          </div>
           <div style="display:flex;align-items:center;gap:12px;">
             <button id="homeNewBatchBtn" type="button" class="link-btn">+ 新建批量合集</button>
             <button id="homeViewAllBatchesBtn" type="button" class="link-btn">全部合集</button>
@@ -229,13 +252,19 @@
           <span>复盘合集档案</span>
           <span id="libTabBatchesCount" class="tab-count mono-num">0</span>
         </button>
+        <div id="libScopeBar" class="scope-seg-bar" style="margin-left:auto;" role="tablist" aria-label="资产库权限范围筛选">
+          <button type="button" class="scope-seg-btn is-active" data-lib-scope="all">全部可见</button>
+          <button type="button" class="scope-seg-btn" data-lib-scope="public">全组公开</button>
+          <button type="button" class="scope-seg-btn" data-lib-scope="team">组内分享</button>
+          <button type="button" class="scope-seg-btn" data-lib-scope="mine">我创建的</button>
+        </div>
       </div>
 
       <!-- Tab 1: Organized Good Assets Library -->
       <div id="libAssetsPane" class="lib-pane">
         <div class="lib-filter-card">
           <div class="lib-filter-row">
-            <input id="libAssetSearch" type="text" class="lib-search-input" placeholder="搜视频 ID、设计 ID、素材标题、编导名（如设计师A/设计师B）或钩子关键词…" />
+            <input id="libAssetSearch" type="text" class="lib-search-input" placeholder="搜视频 ID、设计 ID、素材标题、编导名（如编导A/编导B）或钩子关键词…" />
             <button id="libStarOnlyBtn" type="button" class="lib-toggle-pill" aria-pressed="false">
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><polygon points="8,1.8 9.9,5.7 14.2,6.3 11.1,9.3 11.8,13.6 8,11.6 4.2,13.6 4.9,9.3 1.8,6.3 6.1,5.7"/></svg>
               <span>仅看星标好素材</span>
@@ -297,6 +326,9 @@
             <button id="batchBackHomeBtn" type="button" class="mini-btn">首页</button>
             <h2 id="batchViewTitle">素材复盘合集</h2>
             <span id="batchViewStatusPill" class="tag tag-brand mono-num"></span>
+            <span id="batchViewSourcePill" class="tag tag-neutral hidden"></span>
+            <span id="batchViewVisBadge" class="vis-pill is-public">全组公开</span>
+            <span id="batchViewOwnerTag" class="tag tag-neutral hidden"></span>
             <select id="batchCategorySelect" class="inline-cat-select" aria-label="合集归档分类" title="更改合集归档分类">
               <option value="周会复盘">周会复盘</option>
               <option value="月度复盘">月度复盘</option>
@@ -305,6 +337,7 @@
               <option value="热点参考">热点参考</option>
               <option value="专题归档">专题归档</option>
             </select>
+            <button id="batchVisSettingsBtn" type="button" class="mini-btn hidden" title="切换该合集可见范围（仅自己 / 指定小组 / 全组公开）">权限设置</button>
             <button id="renameBatchBtn" type="button" class="mini-btn" title="重命名合集">重命名</button>
           </div>
           <div id="batchViewMetaLine" class="asset-meta-line mono-num"></div>
@@ -312,6 +345,8 @@
         </div>
         <div class="report-actions">
           <button id="retryBatchFailedBtn" type="button" class="action-btn action-primary hidden">重试未成功</button>
+          <button id="importBatchMetricsBtn" type="button" class="action-btn action-perf" title="支持飞书表格直接复制粘贴（免导出）或上传 Excel (.xlsx) / CSV，自动按设计 ID 对齐消耗/回本/次留">导入投放数据</button>
+          <input id="batchMetricsFileInput" type="file" accept=".xlsx,.csv,.tsv" class="hidden" />
           <button id="refreshBatchTrendBtn" type="button" class="action-btn action-primary">刷新趋势洞察</button>
           <button id="appendBatchBtn" type="button" class="action-btn">+ 追加素材</button>
           <button id="copyWeeklyBriefBtn" type="button" class="action-btn" title="按「设计ID | 素材名 | 素材节奏逻辑」3 列制表符复制，贴飞书表格/Excel 自动分 3 列">复制周报表格</button>
@@ -331,6 +366,32 @@
         <div class="progress-track">
           <div id="batchLiveFill" class="progress-fill" style="width:5%"></div>
         </div>
+      </div>
+
+      <!-- Unified UA Performance x AI Tags Dashboard (shown when Excel/CSV is imported) -->
+      <div id="batchPerfSection" class="batch-perf-card hidden">
+        <div class="batch-perf-head">
+          <div class="batch-perf-head-left">
+            <div class="batch-trend-eyebrow">投放数据 × AI 真实看片一体化看板</div>
+            <div class="batch-trend-title-row">
+              <h3 id="batchPerfTitle" class="batch-trend-main-title">各类型素材真实效果与代表原片</h3>
+              <span id="batchPerfMetaPill" class="tag tag-neutral mono-num"></span>
+            </div>
+          </div>
+          <div class="batch-perf-controls">
+            <div class="perf-mode-seg" role="tablist" aria-label="回本统计口径">
+              <button id="perfModeExWhaleBtn" type="button" class="perf-seg-btn is-active" data-perf-mode="ex_whale" role="tab" aria-selected="true">剔除大R真实口径</button>
+              <button id="perfModeRawBtn" type="button" class="perf-seg-btn" data-perf-mode="raw" role="tab" aria-selected="false">全量口径</button>
+            </div>
+            <button id="reimportBatchMetricsBtn" type="button" class="mini-btn" title="重新上传最新的 Excel/CSV 数据表覆盖">更新数据表</button>
+            <button id="clearBatchMetricsBtn" type="button" class="mini-btn" title="清除本合集已导入的投放数据">清除</button>
+          </div>
+        </div>
+
+        <div id="batchPerfKpiRow" class="batch-kpi-row"></div>
+        <div id="batchPerfHighlights" class="perf-highlights-box"></div>
+        <div id="batchPerfTableWrap" class="perf-table-wrap"></div>
+        <div id="batchPerfAlertsGrid" class="perf-alerts-grid"></div>
       </div>
 
       <!-- Trend Overview Panel -->
@@ -359,13 +420,14 @@
         </div>
         <div id="batchViewExtWarn" class="batch-ext-warn-banner hidden">
           <div>
-            <strong>检测到本页尚未连接「MKT 浏览器伴侣 v1.2.2」</strong>：旧版扩展缺少工作台安全校验或仅支持 8765 端口。请先在 Chrome 打开 <code>chrome://extensions</code> 更新/刷新为 <code>v1.2.2</code>，再按 <code>Cmd+R</code> 刷新本页使顶栏变绿 <code>MKT 伴侣</code>，然后点右侧按钮一键续跑全部未成功条目。
+            <strong>检测到本页尚未连接「双后台浏览器伴侣 v1.2.6」</strong>：支持账号安全令牌与 MKT（<code>mkt.example.com</code>）/ 宙斯（<code>zeus.example.com</code>）双后台自动拉片。请先在 Chrome 打开 <code>chrome://extensions</code> 更新/刷新为 <code>v1.2.6</code>，再按 <code>Cmd+R</code> 刷新本页使顶栏变绿，然后点右侧按钮一键续跑全部未成功条目。
           </div>
           <div class="batch-ext-warn-actions">
             <button id="batchViewOpenExtBtn" type="button" class="mini-btn">下载 / 升级指引</button>
             <button id="batchViewRetryAfterExtBtn" type="button" class="action-btn action-primary">重试未成功</button>
           </div>
         </div>
+        <div id="batchPerfFilterBar" class="perf-filter-bar hidden"></div>
         <div id="batchItemsGrid" class="batch-items-grid"></div>
       </div>
     </section>
@@ -393,6 +455,8 @@
             <h2 id="reportTitle">素材标题</h2>
             <span id="materialIdPill" class="tag tag-neutral mono-num hidden"></span>
             <span id="audioModePill" class="tag tag-brand"></span>
+            <span id="reportVisBadge" class="vis-pill is-public hidden"></span>
+            <button id="reportVisSettingsBtn" type="button" class="mini-btn hidden" title="调整该条素材的可见范围（仅自己 / 本组 / 全组公开）">权限设置</button>
           </div>
           <div id="reportMetaLine" class="asset-meta-line mono-num"></div>
           <div id="douyinStatsStrip" class="douyin-stats-strip hidden"></div>
@@ -809,28 +873,32 @@
   <div id="extModal" class="modal-backdrop hidden">
     <div class="modal-card">
       <div class="modal-head">
-        <h3>MKT 素材自动拉片配置</h3>
+        <h3>MKT / 宙斯双后台素材拉片配置</h3>
         <button id="closeExtModalBtn" type="button" class="icon-close" aria-label="关闭">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
       <div class="modal-body">
+        <div id="extModalLiveBanner" class="info-banner" style="margin-bottom:10px;">正在检测浏览器伴侣连接状态…</div>
         <div class="guide-box">
-          <div style="margin-bottom:6px;"><strong>推荐方案（各自用自己 Chrome 现成 MKT 登录态，互不踢号）：</strong></div>
+          <div style="margin-bottom:6px;"><strong>推荐方案（共用各自 Chrome 的 MKT / 宙斯登录态，互不踢号）：</strong></div>
           <div class="btn-row" style="margin-bottom:8px;">
-            <a id="downloadExtZipBtn" href="/static/mkt_companion_ext.zip" download="创意买量工作台_MKT伴侣插件.zip" class="action-btn action-primary">一键下载 MKT 伴侣插件 (.zip)</a>
-            <button id="openExtFolderBtn" type="button" class="action-btn">打开主机目录</button>
-            <button id="copyExtPathBtn" type="button" class="action-btn">复制路径</button>
+            <a id="downloadExtZipBtn" href="/static/mkt_companion_ext.zip?v=1.2.7" download="创意买量工作台_双后台伴侣插件.zip" class="action-btn action-primary">一键下载最新伴侣包 (.zip)</a>
+            <button id="openChromeExtPageBtn" type="button" class="action-btn">打开 Chrome 扩展程序页 ↗</button>
+            <button id="openExtFolderBtn" type="button" class="action-btn hidden">打开主机目录</button>
+            <button id="copyExtPathBtn" type="button" class="action-btn hidden">复制路径</button>
           </div>
-          <div><strong>第 1 步：</strong>点上方按钮下载最新 <code>v1.2.2</code> 插件压缩包并解压（若此前直接从项目 <code>chrome_extension</code> 目录加载，只需在扩展页点刷新即可；若是从下载文件夹解压的旧版，请重新下载并覆盖加载）。</div>
-          <div><strong>第 2 步：</strong>Chrome 地址栏输入 <code>chrome://extensions</code>，确认版本号已变成 <code>1.2.2</code>（内置工作台来源校验，同时支持 8765 正式版与 8766 测试版）。</div>
-          <div id="extPathBox" class="path-box mono-num">加载中…</div>
-          <div><strong>第 3 步：</strong>回到本页按 <code>Cmd+R</code> / <code>F5</code> 刷新页面，顶栏变绿显示 <code>MKT 伴侣</code> 后即可直接拉片或点「重试未成功」。</div>
+          <div><strong>第 1 步：</strong>点上方按钮下载最新 <code id="extModalLatestVer1">v1.2.7</code> 插件压缩包并解压（若此前直接从项目 <code>chrome_extension</code> 目录加载，只需打开扩展页点刷新即可；若是从下载文件夹解压的旧版，解压覆盖原文件夹后再刷新即可）。</div>
+          <div><strong>第 2 步：</strong>点击 <button id="openChromeExtInlineBtn" type="button" class="inline-ext-link mono-num">chrome://extensions</button> 跳转扩展管理页，确认「创意买量拉片工作台 · 浏览器伴侣」版本号已更新为 <code id="extModalLatestVer2">1.2.7</code>（装好伴侣后可 1 键直跳，且插件弹窗内也自带下载与跳转按钮）。</div>
+          <div id="extPathBox" class="path-box mono-num hidden">加载中…</div>
+          <div><strong>第 3 步：</strong>回到本页按 <code>Cmd+R</code> / <code>F5</code> 刷新页面，顶栏变绿显示 <code>双后台伴侣</code> 后即可直接按设计 ID 拉片或点「重试未成功」。</div>
         </div>
         <div id="hostMktLoginBox" class="info-banner" style="margin-top:10px;margin-bottom:0;">
-          <div><strong>备选（仅限主机本机）：</strong>如需在主机公共登录一次 MKT，可点下方按钮（注意：公司 OA 可能会与个人电脑互踢登录态，日常推荐直接用上方伴侣插件）。</div>
+          <div><strong>备选（仅限主机本机）：</strong>如需在主机公共登录一次 MKT 或宙斯后台，可点下方按钮（日常推荐直接用上方伴侣插件，避免 OA 互踢）。</div>
+          <div id="hostLoginStatusNote" class="muted-small" style="margin-top:4px;"></div>
           <div class="btn-row" style="margin-top:8px;margin-bottom:2px;">
-            <button id="hostMktLoginBtn" type="button" class="action-btn">主机弹窗登录 MKT 后台</button>
+            <button id="hostMktLoginBtn" type="button" class="action-btn">本机登录 MKT</button>
+            <button id="hostZeusLoginBtn" type="button" class="action-btn">本机登录宙斯</button>
           </div>
         </div>
       </div>
@@ -893,9 +961,14 @@
               <input id="geminiModelInput" type="text" value="gemini-3-flash-preview" placeholder="gemini-3-flash-preview" />
             </div>
             <div>
-              <label for="geminiApiKeyInput">Gemini API 密钥（留空保持已存密钥）</label>
+              <label for="geminiApiKeyInput">API 密钥（支持 <code>AQ.</code> 或 <code>AIza</code>，留空保持已存密钥）</label>
               <input id="geminiApiKeyInput" type="password" placeholder="已保存密钥（留空不修改）" autocomplete="off" />
             </div>
+          </div>
+
+          <div class="form-row" style="margin-bottom:8px;">
+            <label for="geminiApiKeysInput">备用 Gemini API Key 池（可选，40 人并发防限流：每行 1 个 Key，留空不修改，填 <code>__CLEAR__</code> 清空）</label>
+            <textarea id="geminiApiKeysInput" class="import-textarea" style="min-height:58px;" placeholder="已配置主 Key 后可在此追加 1~4 个备用 Key，并发队列将自动轮询并在 429 时无缝切换"></textarea>
           </div>
 
           <div class="form-row" style="margin-bottom:4px;">
@@ -1017,14 +1090,14 @@
   <div id="batchCreateModal" class="modal-backdrop hidden">
     <div class="modal-card modal-wide modal-batch-create">
       <div class="modal-head">
-        <h3 id="batchModalTitle">新建批量诊断合集（后台 4 路并发 + 历史秒调）</h3>
+        <h3 id="batchModalTitle">新建批量诊断合集（后台多路公平并发 + 历史秒调）</h3>
         <button id="closeBatchModalBtn" type="button" class="icon-close" aria-label="关闭">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
       <div class="modal-body">
         <div class="info-banner" style="margin-bottom:12px;">
-          一次粘贴多个设计 ID、视频 ID、MKT 链接或抖音链接（可直接从飞书表格整列复制粘贴）：<strong>历史库已跑过的 0.1 秒直接调取不重跑</strong>；新素材自动在后台 4 路并发诊断，全部完成后自动弹窗提醒并汇总当前好素材趋势。
+          一次粘贴多个设计 ID、视频 ID、MKT 链接或抖音链接（可直接从飞书表格整列复制粘贴）：<strong>历史库已跑过的 0.1 秒直接调取不重跑</strong>；新素材自动在后台多路公平并发诊断，全部完成后自动弹窗提醒并汇总当前好素材趋势。
         </div>
 
         <div id="batchMetaFields" class="batch-name-builder" style="margin-bottom:12px;">
@@ -1037,36 +1110,62 @@
           </div>
           <div class="batch-name-parts">
             <div class="batch-name-part">
-              <label for="batchProdInput">1. 产品</label>
-              <input id="batchProdInput" type="text" maxlength="20" list="batchProdPresets" placeholder="如：仙侠示例" autocomplete="off" />
+              <label for="batchProdInput">1. 产品<span class="req-mark">*</span></label>
+              <div class="prod-combo-wrap" id="batchProdCombo">
+                <input
+                  id="batchProdInput"
+                  type="text"
+                  maxlength="20"
+                  placeholder="选择或输入产品"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="false"
+                  aria-controls="batchProdMenu"
+                  required
+                />
+                <button
+                  type="button"
+                  id="batchProdToggleBtn"
+                  class="prod-combo-arrow"
+                  tabindex="-1"
+                  aria-label="展开可选产品"
+                  title="展开已保存的产品选项"
+                >▾</button>
+                <div id="batchProdMenu" class="prod-combo-menu hidden" role="listbox" aria-label="可选产品列表"></div>
+              </div>
             </div>
             <span class="batch-name-sep" aria-hidden="true">-</span>
             <div class="batch-name-part">
-              <label for="batchScopeInput">2. 月份 + 渠道 + 用途</label>
+              <label for="batchScopeInput">2. 月份 + 渠道 + 用途<span class="req-mark">*</span></label>
               <input id="batchScopeInput" type="text" maxlength="40" list="batchScopePresets" placeholder="如：11月抖小月度素材复盘" autocomplete="off" />
             </div>
             <span class="batch-name-sep" aria-hidden="true">-</span>
             <div class="batch-name-part">
-              <label for="batchOwnerInput">3. 负责人姓名</label>
-              <input id="batchOwnerInput" type="text" maxlength="16" placeholder="如：负责人A" autocomplete="off" />
+              <label for="batchOwnerInput">3. 负责人姓名<span class="req-mark">*</span></label>
+              <input id="batchOwnerInput" type="text" maxlength="16" placeholder="如：示例负责人" autocomplete="off" />
             </div>
           </div>
           <input id="batchNameInput" type="hidden" />
-          <datalist id="batchProdPresets">
-            <option value="仙侠示例"></option>
-            <option value="仙侠示例抖小"></option>
-            <option value="仙侠示例APP"></option>
-          </datalist>
           <datalist id="batchScopePresets"></datalist>
         </div>
 
-        <div id="batchNoteRow" class="three-inputs" style="margin-bottom:12px;">
+        <div id="batchNoteRow" class="four-inputs" style="margin-bottom:12px;">
           <div class="form-row" style="margin-bottom:0;">
-            <label for="batchModeSelect">拆解模式</label>
-            <select id="batchModeSelect">
-              <option value="auto">智能判别（买量 / 热点自动分流）</option>
-              <option value="buying_ad">全部按「游戏买量广告」精拆</option>
-              <option value="douyin_viral">全部按「泛娱乐热点」拆解</option>
+            <label for="batchSourceSelect">素材后台来源<span class="req-mark">*</span></label>
+            <select id="batchSourceSelect" required>
+              <option value="" disabled selected>请选择后台（必选）</option>
+              <option value="mkt">MKT 后台</option>
+              <option value="zeus">宙斯后台</option>
+            </select>
+          </div>
+          <div class="form-row" style="margin-bottom:0;">
+            <label for="batchModeSelect">拆解模式<span class="req-mark">*</span></label>
+            <select id="batchModeSelect" required>
+              <option value="" disabled selected>请选择模式（必选）</option>
+              <option value="auto">智能判别（买量 / 热点）</option>
+              <option value="buying_ad">游戏买量广告</option>
+              <option value="douyin_viral">泛娱乐热点</option>
             </select>
           </div>
           <div class="form-row" style="margin-bottom:0;">
@@ -1082,20 +1181,32 @@
           </div>
           <div class="form-row" style="margin-bottom:0;">
             <label for="batchNoteInput">分享会备注（可选）</label>
-            <input id="batchNoteInput" type="text" maxlength="200" placeholder="例如：本周消耗 Top10 好素材" />
+            <input id="batchNoteInput" type="text" maxlength="200" placeholder="如：本周消耗 Top10" />
           </div>
+        </div>
+
+        <div id="batchVisRow" class="batch-vis-selector-box">
+          <div class="batch-vis-row-head">
+            <span class="batch-vis-label">合集可见范围（含导入的投放数据表均按此严格隔离）</span>
+            <div class="vis-radio-group" role="radiogroup" aria-label="合集可见范围">
+              <button type="button" class="vis-radio-btn is-active" data-batch-vis="private">仅自己可见（私人）</button>
+              <button type="button" class="vis-radio-btn" data-batch-vis="team">组内分享（选小组）</button>
+              <button type="button" class="vis-radio-btn" data-batch-vis="public">全组公开（汇报用）</button>
+            </div>
+          </div>
+          <div id="batchVisTeamChecks" class="vis-team-checks hidden"></div>
         </div>
 
         <div class="form-row" style="margin-bottom:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:8px;flex-wrap:wrap;">
-            <label for="batchRawTextarea" style="margin-bottom:0;">批量粘贴素材 ID 或链接（自动根据设计 ID / 视频 ID 匹配历史，无需手动勾选）</label>
+            <label for="batchRawTextarea" style="margin-bottom:0;">批量粘贴素材 ID 或链接（支持 MKT / 宙斯设计 ID 自动匹配历史，无需手动勾选）</label>
             <span id="batchParsedCount" class="tag tag-brand mono-num">已识别 0 条</span>
           </div>
           <textarea
             id="batchRawTextarea"
             class="import-textarea"
             style="min-height:132px;"
-            placeholder="直接从飞书表格整列粘贴设计 ID、视频 ID 或链接，例如：&#10;200001&#10;200002&#10;200003&#10;200004&#10;200005"
+            placeholder="直接从飞书表格整列粘贴设计 ID、视频 ID 或链接（MKT / 宙斯均可），例如：&#10;200001&#10;200002&#10;200003"
           ></textarea>
         </div>
 
@@ -1105,7 +1216,7 @@
         </div>
         <div id="batchModalExtWarn" class="batch-ext-warn-banner hidden" style="margin-top:10px;margin-bottom:0;">
           <div>
-            <strong>提示：当前页面未检测到「MKT 伴侣 v1.2.2」</strong>，未命中历史的新 MKT ID 将无法拉片。请先升到 <code>v1.2.2</code> 并刷新本页使顶栏变绿 <code>MKT 伴侣</code>。
+            <strong>提示：当前页面未检测到「双后台伴侣 v1.2.6」</strong>，未命中历史的新 MKT / 宙斯 ID 将无法拉片。请先升到 <code>v1.2.6</code> 并刷新本页使顶栏变绿。
           </div>
           <div class="batch-ext-warn-actions">
             <button id="batchModalOpenExtBtn" type="button" class="mini-btn">查看升级/下载</button>
@@ -1163,6 +1274,12 @@
       </div>
       <div class="drawer-search">
         <input id="historySearchInput" type="text" placeholder="搜索视频 ID、设计 ID、素材标题或结构关键词…" />
+        <div id="historyScopeBar" class="scope-seg-bar" style="margin-top:8px;" role="tablist" aria-label="历史记录范围筛选">
+          <button type="button" class="scope-seg-btn is-active" data-hist-scope="all">全部可见</button>
+          <button type="button" class="scope-seg-btn" data-hist-scope="mine">我的</button>
+          <button type="button" class="scope-seg-btn" data-hist-scope="team">组内</button>
+          <button type="button" class="scope-seg-btn" data-hist-scope="public">公开</button>
+        </div>
       </div>
       <div id="historyList" class="history-list"></div>
     </div>
@@ -1175,7 +1292,7 @@
         <span class="qi-grip" aria-hidden="true">
           <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="3" cy="3" r="1"/><circle cx="7" cy="3" r="1"/><circle cx="3" cy="7" r="1"/><circle cx="7" cy="7" r="1"/><circle cx="3" cy="11" r="1"/><circle cx="7" cy="11" r="1"/></svg>
         </span>
-        <span id="qiBadgePill" class="qi-id-pill mono-num">#01 · 200001</span>
+        <span id="qiBadgePill" class="qi-id-pill mono-num">#01 · 200003</span>
         <span id="qiTitleText" class="qi-title">加载中…</span>
       </div>
       <div class="qi-head-actions">
@@ -1217,7 +1334,264 @@
   <!-- Floating Hover Preview for Material ID Chips -->
   <div id="batchMatHoverPop" class="mat-hover-pop hidden" role="tooltip"></div>
 
+  <!-- In-Page Quick Video + Metrics Lightbox Modal (zero page jump!) -->
+  <div id="perfVideoModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="perfVideoModalTitle">
+    <div class="modal-card perf-video-modal-card">
+      <div class="modal-head">
+        <div class="perf-vm-head-left">
+          <span id="perfVideoIdPill" class="tag tag-brand mono-num"></span>
+          <span id="perfVideoTagPill" class="tag tag-neutral hidden"></span>
+          <span id="perfVideoWhalePill" class="tag tag-warn hidden"></span>
+          <h3 id="perfVideoModalTitle" class="perf-vm-title">原片预览</h3>
+        </div>
+        <button id="closePerfVideoModalBtn" type="button" class="icon-close-btn" aria-label="关闭视频预览">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="perf-vm-body">
+        <div class="perf-vm-player-col">
+          <video id="perfModalVideo" class="perf-vm-video" controls playsinline preload="metadata"></video>
+          <div id="perfModalVideoEmpty" class="perf-vm-empty hidden">该条素材暂无可播视频地址</div>
+        </div>
+        <div class="perf-vm-info-col">
+          <div id="perfVmMetricsGrid" class="perf-vm-metrics-grid"></div>
+          <div id="perfVmWhaleNote" class="perf-vm-whale-note hidden"></div>
+          <div id="perfVmSummaryBox" class="perf-vm-summary-box hidden">
+            <div class="perf-vm-summary-k">AI 看片拆解结构</div>
+            <div id="perfVmPlotText" class="perf-vm-summary-v"></div>
+            <div id="perfVmFlowText" class="perf-vm-flow-v"></div>
+          </div>
+          <div class="perf-vm-actions">
+            <button id="perfVmOpenReportBtn" type="button" class="action-btn action-primary hidden">进入完整逐帧拆解报告</button>
+            <a id="perfVmOpenRawLink" href="#" target="_blank" rel="noopener noreferrer" class="action-btn hidden">新标签打开原片</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auth Gate Modal (Login / First-Time Register) -->
+  <div id="authGateModal" class="modal-backdrop auth-gate-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal-card auth-modal-card">
+      <div class="auth-modal-head">
+        <div class="auth-brand-row">
+          <div class="brand-logo" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <rect width="24" height="24" rx="4" fill="#165DFF" />
+              <path d="M9.5 7.5L16.5 12L9.5 16.5V7.5Z" fill="#FFFFFF" />
+            </svg>
+          </div>
+          <div>
+            <h3 id="authModalTitle" style="margin:0;font-size:17px;">创意买量拉片工作台</h3>
+            <div class="muted-small">40 人多小组数据隔离 · 私人 / 组内 / 全组公开汇报</div>
+          </div>
+        </div>
+        <div class="auth-tab-seg" role="tablist">
+          <button id="authTabLoginBtn" type="button" class="auth-tab-btn is-active" data-auth-tab="login">账号登录</button>
+          <button id="authTabRegBtn" type="button" class="auth-tab-btn" data-auth-tab="register">首次注册</button>
+        </div>
+      </div>
+
+      <form id="authForm" class="auth-modal-body">
+        <div id="authFirstAdminHint" class="info-banner hidden" style="margin-bottom:12px;">
+          当前尚未创建管理员：<strong>首个注册的账号将自动成为工作台管理员</strong>（可管理小组邀请码、成员审批、引擎 Key 池与 30 天缓存清理）。
+        </div>
+        <div class="form-row">
+          <label for="authUsernameInput">姓名 / 登录账号</label>
+          <input id="authUsernameInput" type="text" maxlength="32" autocomplete="username" placeholder="建议填真实姓名，如：示例负责人 / 张三" required />
+        </div>
+        <div id="authTeamRow" class="form-row hidden">
+          <label for="authTeamSelect">所属业务小组（用于组内分享隔离）</label>
+          <select id="authTeamSelect">
+            <option value="creative">创意组</option>
+            <option value="design">设计组</option>
+            <option value="ua_toutiao">投放（头条）</option>
+            <option value="ua_tencent">投放（腾讯）</option>
+            <option value="management">管理/其他</option>
+          </select>
+        </div>
+        <div id="authBootstrapRow" class="form-row hidden">
+          <label for="authBootstrapTokenInput">管理员初始化口令（仅首次远程建管理员必填）</label>
+          <input id="authBootstrapTokenInput" type="password" maxlength="128" autocomplete="off" placeholder="粘贴部署主机生成的一次性管理员初始化口令" />
+        </div>
+        <div id="authInviteRow" class="form-row hidden">
+          <label for="authInviteCodeInput">小组邀请码（选填：填码直接激活进组；留空则提交待管理员审批）</label>
+          <input id="authInviteCodeInput" type="text" maxlength="40" autocomplete="off" placeholder="如：TT-XXXXXX（由管理员在「成员与存储管理」中分发）" />
+        </div>
+        <div class="form-row">
+          <label for="authPasswordInput">登录密码</label>
+          <input id="authPasswordInput" type="password" minlength="6" maxlength="128" autocomplete="current-password" placeholder="至少 6 位密码" required />
+        </div>
+        <div id="authFormInfo" class="test-result-box test-ok hidden" style="margin-bottom:10px;"></div>
+        <div id="authFormErr" class="test-result-box test-err hidden" style="margin-bottom:10px;"></div>
+        <button id="authSubmitBtn" type="submit" class="action-btn action-primary" style="width:100%;justify-content:center;height:38px;font-size:14px;">登录工作台</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Account Profile & Admin Management Modal -->
+  <div id="accountModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
+    <div class="modal-card account-modal-card">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <h3 id="accountModalTitle" style="margin:0;">个人账号与团队管理</h3>
+          <div class="auth-tab-seg" id="accountTabSeg">
+            <button id="accTabProfileBtn" type="button" class="auth-tab-btn is-active" data-acc-tab="profile">我的账号</button>
+            <button id="accTabAdminBtn" type="button" class="auth-tab-btn hidden" data-acc-tab="admin">成员与存储管理</button>
+          </div>
+        </div>
+        <button id="closeAccountModalBtn" type="button" class="icon-close-btn" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" style="max-height:76vh;overflow-y:auto;">
+        <div id="accProfilePane">
+          <div id="accProfileSummary" class="acc-profile-summary"></div>
+          <form id="changePwdForm" class="vram-box" style="margin-top:12px;">
+            <div class="vram-title" style="margin-bottom:10px;">修改登录密码</div>
+            <div class="form-row two-inputs">
+              <div>
+                <label for="oldPwdInput">当前密码</label>
+                <input id="oldPwdInput" type="password" autocomplete="current-password" placeholder="输入当前密码" required />
+              </div>
+              <div>
+                <label for="newPwdInput">新密码（至少 6 位）</label>
+                <input id="newPwdInput" type="password" minlength="6" autocomplete="new-password" placeholder="输入新密码" required />
+              </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
+              <button type="submit" class="action-btn action-primary">保存新密码</button>
+              <button id="logoutBtn" type="button" class="action-btn" style="color:#cb2634;border-color:#ffccc7;">退出当前账号</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="accAdminPane" class="hidden">
+          <div class="vram-box" style="margin-bottom:14px;">
+            <div class="vram-title-row">
+              <span class="vram-title">SQLite 数据存储与原片冷热分层</span>
+              <button id="runStorageCleanupBtn" type="button" class="action-btn">清理 30 天前过期 MP4</button>
+            </div>
+            <div id="adminStorageGrid" class="admin-storage-grid">加载存储统计中…</div>
+            <div class="muted-small" style="margin-top:6px;">注：清理仅释放 30 天前非星标/非公开汇报的本地 MP4 缓存；所有文字拆解报告、关键帧、宙斯原片链接永久保留。</div>
+          </div>
+
+          <div class="vram-box" style="margin-bottom:14px;">
+            <div class="vram-title-row">
+              <span class="vram-title">各业务小组注册邀请码（防跨组冒领）</span>
+              <span class="muted-small">带码注册自动绑定对应小组并激活</span>
+            </div>
+            <div id="adminInviteCodesWrap" class="admin-invite-grid">加载邀请码中…</div>
+          </div>
+
+          <div class="vram-box">
+            <div class="vram-title-row">
+              <span class="vram-title">团队成员与分组管理（支持 40+ 人）</span>
+              <span id="adminUsersCountTag" class="tag tag-neutral mono-num">0 人</span>
+            </div>
+            <div id="adminUsersTableWrap" class="admin-users-wrap">加载成员列表中…</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- UA Performance Metrics Import Modal (Feishu Copy-Paste + Multi-Sheet / Multi-Block Excel) -->
+  <div id="metricsImportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="metricsImportModalTitle">
+    <div class="modal-card modal-wide metrics-import-card">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h3 id="metricsImportModalTitle" style="margin:0;">导入投放数据</h3>
+          <div class="auth-tab-seg" role="tablist" aria-label="导入方式切换">
+            <button id="metricsTabPasteBtn" type="button" class="auth-tab-btn is-active" data-metrics-tab="paste">飞书表格直接复制粘贴（免导出）</button>
+            <button id="metricsTabFileBtn" type="button" class="auth-tab-btn" data-metrics-tab="file">上传 Excel / CSV（支持多 Sheet）</button>
+          </div>
+        </div>
+        <button id="closeMetricsImportBtn" type="button" class="icon-close-btn" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" style="max-height:76vh;overflow-y:auto;">
+        <div id="metricsPastePane">
+          <div class="info-banner" style="margin-bottom:10px;">
+            <strong>免导出 3 秒导入：</strong>在飞书表格中框选你要复盘的那一块数据（<strong>连同表头行一起选</strong>，例如「小游戏」或「IOS」区域）→ <code>Cmd+C / Ctrl+C</code> 复制 → 点击下方输入框直接 <code>Cmd+V / Ctrl+V</code> 粘贴。若把整张 Sheet 一起粘贴，系统也会自动识别并拆分多区块供你勾选。
+          </div>
+          <div class="form-row" style="margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:8px;">
+              <label for="metricsPasteTextarea" style="margin-bottom:0;">直接粘贴飞书表格 / Excel 选区</label>
+              <button id="clearMetricsPasteBtn" type="button" class="mini-btn hidden">清空重贴</button>
+            </div>
+            <textarea
+              id="metricsPasteTextarea"
+              class="import-textarea"
+              style="min-height:130px;font-family:var(--font-mono);font-size:12px;"
+              placeholder="把光标点到这里，按 Cmd+V / Ctrl+V 粘贴飞书表格选区（支持含换行单元格、信息流/星广/宙斯各种表头，自动识别视频设计ID / mkt视频ID / 渠道成本 / 投入成本 / 回本率 / 次留）…"
+            ></textarea>
+          </div>
+        </div>
+
+        <div id="metricsFilePane" class="hidden">
+          <div class="info-banner" style="margin-bottom:10px;">
+            支持直接上传飞书导出的多 Sheet <code>.xlsx</code> 工作簿或 <code>.csv</code> 文件；系统会自动列出所有含有效投放数据的 Sheet 与子区块（如 <code>IOS</code> / <code>小游戏</code>），勾选哪块导哪块。
+          </div>
+          <div id="metricsFileDropzone" class="metrics-import-dropzone" role="button" tabindex="0">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <div class="metrics-drop-title">点击选择 Excel (.xlsx) / CSV 文件，或直接拖拽到此处</div>
+            <div id="metricsFilePickedSub" class="muted-small">最大支持 15 MB，自动识别全部工作表与多子表区块</div>
+          </div>
+        </div>
+
+        <div id="metricsPreviewErr" class="test-result-box test-err hidden" style="margin-bottom:10px;"></div>
+
+        <div id="metricsPreviewArea" class="metrics-preview-area hidden">
+          <div class="metrics-preview-head">
+            <span class="metrics-preview-title">数据区块智能识别结果</span>
+            <span id="metricsPreviewStatPill" class="tag tag-brand mono-num"></span>
+          </div>
+          <div id="metricsSheetSelectRow" class="form-row hidden" style="margin-bottom:10px;">
+            <label for="metricsSheetSelect">选择工作表（Sheet）</label>
+            <select id="metricsSheetSelect"></select>
+          </div>
+          <div id="metricsBlockChecklist" class="metrics-block-list"></div>
+          <div class="form-row" style="margin-top:10px;margin-bottom:0;">
+            <label for="metricsSourceLabelInput">数据来源备注（可选，展示在看板左上角）</label>
+            <input id="metricsSourceLabelInput" type="text" maxlength="80" placeholder="如：11.30~12.6 信息流头条 · 小游戏" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="cancelMetricsImportBtn" type="button" class="action-btn">取消</button>
+        <button id="submitMetricsImportBtn" type="button" class="action-btn action-primary" disabled>确认导入并生成看板</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Visibility Switcher Modal (1-click private / team multi-select / public) -->
+  <div id="batchVisModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="batchVisModalTitle">
+    <div class="modal-card" style="width:min(480px,calc(100vw - 32px));">
+      <div class="modal-head">
+        <h3 id="batchVisModalTitle" style="margin:0;">调整可见范围</h3>
+        <button id="closeBatchVisModalBtn" type="button" class="icon-close-btn" aria-label="关闭">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="muted-small" style="margin-bottom:10px;">切换为「全组公开」或「组内分享」后，对应同事即可直接查看该合集内的趋势、投放看板与视频原片；切回「仅自己可见」将立即收回权限。</div>
+        <div class="vis-radio-group" id="visModalRadioGroup" style="margin-bottom:12px;">
+          <button type="button" class="vis-radio-btn" data-vis-modal="private">仅自己可见</button>
+          <button type="button" class="vis-radio-btn" data-vis-modal="team">组内分享（可选多组）</button>
+          <button type="button" class="vis-radio-btn" data-vis-modal="public">全组公开（汇报）</button>
+        </div>
+        <div id="visModalTeamChecks" class="vis-team-checks hidden"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="cancelBatchVisModalBtn" type="button" class="action-btn">取消</button>
+        <button id="saveBatchVisModalBtn" type="button" class="action-btn action-primary">保存权限设置</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261208b"></script>
+  <script src="/static/app.js?v=20261209b"></script>
 </body>
 </html>
