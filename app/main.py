@@ -51,6 +51,7 @@ from .auth import (
     get_user_from_session_token,
     has_any_admin,
     has_any_user,
+    is_admin_user,
     issue_ext_token,
     list_all_users_with_stats,
     normalize_visibility,
@@ -79,6 +80,14 @@ from .batch_metrics import (
     build_batch_perf_dashboard,
     inspect_metrics_source,
     parse_metrics_selection,
+)
+from .material_notes import (
+    build_visible_perf_lookup,
+    enrich_batch_items_with_notes_and_fallback_perf,
+    get_annotations_summary_map,
+    get_record_annotations,
+    match_perf_from_lookup,
+    register_material_notes_routes,
 )
 from .browser_fetcher import get_browser_status, start_login_window
 from .codex_vision_client import (
@@ -2738,9 +2747,9 @@ def serve_authorized_upload(filename: str, request: Request) -> FileResponse:
         # P2-5: Short-circuit fast path before scanning all batches via get_batch_granted_record_ids
         if not recs:
             raise HTTPException(status_code=403, detail="无权限访问该私人或非本组素材原片")
-        if not any(can_view_entity(user, r) for r in recs):
+        if not any(can_view_entity(user, r, allow_admin_audit=True) for r in recs):
             granted = get_batch_granted_record_ids(user)
-            if not any(can_view_record(user, r, batch_granted_ids=granted) for r in recs):
+            if not any(can_view_record(user, r, batch_granted_ids=granted, allow_admin_audit=True) for r in recs):
                 raise HTTPException(status_code=403, detail="无权限访问该私人或非本组素材原片")
     return FileResponse(str(target), headers={"Cache-Control": "private, max-age=3600"})
 
@@ -2769,9 +2778,9 @@ def serve_authorized_frame(dir_id: str, filename: str, request: Request) -> File
         # P2-5: Short-circuit fast path before scanning all batches on every keyframe GET
         if not recs:
             raise HTTPException(status_code=403, detail="无权限访问该关键帧")
-        if not any(can_view_entity(user, r) for r in recs):
+        if not any(can_view_entity(user, r, allow_admin_audit=True) for r in recs):
             granted = get_batch_granted_record_ids(user)
-            if not any(can_view_record(user, r, batch_granted_ids=granted) for r in recs):
+            if not any(can_view_record(user, r, batch_granted_ids=granted, allow_admin_audit=True) for r in recs):
                 raise HTTPException(status_code=403, detail="无权限访问该关键帧")
     return FileResponse(str(target), headers={"Cache-Control": "private, max-age=86400"})
 
@@ -2997,6 +3006,7 @@ def get_meta(request: Request) -> JSONResponse:
         "requires_bootstrap_token": (not has_any_admin()) and (not is_loopback),
         "teams": TEAM_GROUPS,
         "products": db_list_products() if user else list(DEFAULT_PRODUCTS),
+        "admin_users": list_all_users_with_stats() if is_admin else [],
         "analysis_mode": mode,
         "primary_engine": primary_engine,
         "gemini_priority": True,
@@ -3708,10 +3718,12 @@ def analyze_sync_compat(
 
 
 @app.get("/api/history")
-def get_history(request: Request, q: str = "", scope: str = "all", team: str = "") -> JSONResponse:
+def get_history(request: Request, q: str = "", scope: str = "all", team: str = "", owner_user_id: str = "") -> JSONResponse:
     user = _require_user(request)
+    if str(scope or "").strip().lower() == "admin_all" and not is_admin_user(user):
+        raise HTTPException(status_code=403, detail="仅管理员可使用全员巡检视角")
     raw_hist = [_enrich_record_ids(h) for h in _load_history()]
-    history = filter_by_scope(user, raw_hist, scope=scope, team_filter=team)
+    history = filter_by_scope(user, raw_hist, scope=scope, team_filter=team, owner_user_id=owner_user_id)
     if q.strip():
         ql = q.strip().lower()
         history = [
@@ -3760,8 +3772,12 @@ def get_history_item(analysis_id: str, request: Request) -> JSONResponse:
     h = db_get_record(analysis_id)
     if not h:
         raise HTTPException(status_code=404, detail="未找到该分析记录")
-    if not can_view_record(user, h):
+    normal_ok = can_view_record(user, h, allow_admin_audit=False)
+    if not normal_ok and not can_view_record(user, h, allow_admin_audit=True):
         raise HTTPException(status_code=403, detail="无权限查看该私人或非本组素材记录")
+    is_audit_view = (not normal_ok) and is_admin_user(user)
+    if is_audit_view:
+        db_log_audit(user["id"], "admin_inspect_record", analysis_id, f"owner={h.get('owner_name') or ''}")
     enriched = _enrich_record_ids(h)
     enriched["starred"] = bool(enriched.get("starred", False))
     enriched["archive_category"] = enriched.get("archive_category") or _auto_classify_record_category(enriched)
@@ -3770,6 +3786,8 @@ def get_history_item(analysis_id: str, request: Request) -> JSONResponse:
     enriched["visible_teams"] = list(enriched.get("visible_teams") or [])
     enriched["visibility_label"] = visibility_label(enriched["visibility"], enriched["visible_teams"])
     enriched["can_edit"] = can_edit_entity(user, enriched)
+    enriched["admin_audit_view"] = is_audit_view
+    enriched["annotations"] = get_record_annotations(analysis_id, viewer_user=user, record=enriched)
     return JSONResponse(enriched)
 
 
@@ -3797,7 +3815,7 @@ def download_record_mp4(record_id: str, request: Request) -> FileResponse:
     rec = db_get_record(record_id)
     if not rec:
         raise HTTPException(status_code=404, detail="未找到该素材记录")
-    if not can_view_record(user, rec):
+    if not can_view_record(user, rec, allow_admin_audit=True):
         raise HTTPException(status_code=403, detail="无权限下载该私人或非本组素材原片")
     mp4_path = _resolve_record_mp4_path(rec)
     if not mp4_path or not mp4_path.exists():
@@ -3821,7 +3839,7 @@ def reveal_record_mp4(record_id: str, request: Request) -> JSONResponse:
     rec = db_get_record(record_id)
     if not rec:
         raise HTTPException(status_code=404, detail="未找到该素材记录")
-    if not can_view_record(user, rec):
+    if not can_view_record(user, rec, allow_admin_audit=True):
         raise HTTPException(status_code=403, detail="无权限访问该素材记录")
     mp4_path = _resolve_record_mp4_path(rec)
     if not mp4_path or not mp4_path.exists():
@@ -3837,7 +3855,7 @@ def get_record_pro_prompt(record_id: str, request: Request) -> JSONResponse:
     rec = db_get_record(record_id)
     if not rec:
         raise HTTPException(status_code=404, detail="未找到该素材记录")
-    if not can_view_record(user, rec):
+    if not can_view_record(user, rec, allow_admin_audit=True):
         raise HTTPException(status_code=403, detail="无权限查看该素材提示词")
     mat_id = _extract_material_id(rec)
     is_dy = rec.get("analysis_type") == "douyin_viral" or (rec.get("report") or {}).get("report_kind") == "douyin_viral"
@@ -4184,6 +4202,7 @@ def _hydrate_batch_view(
     history_map: Dict[str, Dict[str, Any]],
     include_item_details: bool = True,
     viewer_user: Optional[Dict[str, Any]] = None,
+    allow_admin_audit: bool = False,
 ) -> tuple:
     """Sync live job statuses into batch items and return (public_dict, dirty_flag, finished_just_now)."""
     dirty = False
@@ -4251,7 +4270,7 @@ def _hydrate_batch_view(
         raw_rec = history_map.get(rec_id) if rec_id else None
         item_restricted = False
         if raw_rec is not None and viewer_user is not None:
-            if not can_view_record(viewer_user, raw_rec, batch_granted_ids=viewer_granted_ids):
+            if not can_view_record(viewer_user, raw_rec, batch_granted_ids=viewer_granted_ids, allow_admin_audit=allow_admin_audit):
                 raw_rec = None
                 item_restricted = True
                 has_restricted_items = True
@@ -4403,6 +4422,12 @@ def _hydrate_batch_view(
         "dominant_trend_tag": "" if has_restricted_items else ((safe_trend_report or {}).get("dominant_trend_tag") or ""),
         "thumbs": thumbs,
         "has_perf_metrics": bool(perf_rows),
+        "admin_audit_view": bool(
+            allow_admin_audit
+            and viewer_user is not None
+            and is_admin_user(viewer_user)
+            and not can_view_entity(viewer_user, batch, allow_admin_audit=False)
+        ),
     }
     if include_item_details:
         out["items"] = public_items
@@ -4415,7 +4440,7 @@ def _hydrate_batch_view(
             for h_rec in history_map.values():
                 if not isinstance(h_rec, dict):
                     continue
-                if viewer_user and not can_view_record(viewer_user, h_rec, batch_granted_ids=viewer_granted_ids):
+                if viewer_user and not can_view_record(viewer_user, h_rec, batch_granted_ids=viewer_granted_ids, allow_admin_audit=allow_admin_audit):
                     continue
                 h_sp = _record_source_platform(h_rec)
                 if batch_sp in ("zeus", "mkt") and h_sp in ("zeus", "mkt") and h_sp != batch_sp:
@@ -4456,6 +4481,13 @@ def _hydrate_batch_view(
             out["perf_dashboard"] = perf_dash
         else:
             out["perf_dashboard"] = None
+        enrich_batch_items_with_notes_and_fallback_perf(
+            public_items,
+            batch_id=b_id_str,
+            viewer_user=viewer_user,
+            allow_admin_audit=allow_admin_audit,
+            records_by_id=history_map,
+        )
     return out, dirty, finished_just_now
 
 
@@ -4799,17 +4831,20 @@ def precheck_batch_inputs(payload: BatchPrecheckPayload, request: Request) -> JS
 
 
 @app.get("/api/batches")
-def list_batches(request: Request, scope: str = "all", team: str = "") -> JSONResponse:
+def list_batches(request: Request, scope: str = "all", team: str = "", owner_user_id: str = "") -> JSONResponse:
     user = _require_user(request)
+    is_audit_scope = str(scope or "").strip().lower() == "admin_all"
+    if is_audit_scope and not is_admin_user(user):
+        raise HTTPException(status_code=403, detail="仅管理员可使用全员巡检视角")
     history_map = {h.get("id"): _enrich_record_ids(h) for h in _load_history()}
     auto_trend_ids: List[str] = []
     with _BATCH_LOCK:
         batches = load_batches()
         out_list: List[Dict[str, Any]] = []
-        visible_raw = filter_by_scope(user, batches, scope=scope, team_filter=team)
+        visible_raw = filter_by_scope(user, batches, scope=scope, team_filter=team, owner_user_id=owner_user_id)
         for b in visible_raw:
             pub, dirty, finished_now = _hydrate_batch_view(
-                b, history_map, include_item_details=False, viewer_user=user
+                b, history_map, include_item_details=False, viewer_user=user, allow_admin_audit=is_audit_scope
             )
             if dirty:
                 db_upsert_batch(b)
@@ -4914,19 +4949,26 @@ def get_batch_detail(batch_id: str, request: Request) -> JSONResponse:
     user = _require_user(request)
     history_map = {h.get("id"): _enrich_record_ids(h) for h in _load_history()}
     trigger_auto = False
+    is_audit_view = False
+    owner_name_audit = ""
     with _BATCH_LOCK:
         b = db_get_batch(batch_id)
         if not b:
             raise HTTPException(status_code=404, detail="未找到该素材合集")
-        if not can_view_entity(user, b):
+        normal_ok = can_view_entity(user, b, allow_admin_audit=False)
+        if not normal_ok and not can_view_entity(user, b, allow_admin_audit=True):
             raise HTTPException(status_code=403, detail="无权限查看该私人或非本组复盘合集")
+        is_audit_view = (not normal_ok) and is_admin_user(user)
+        owner_name_audit = str(b.get("owner_name") or "")
         pub, dirty, finished_now = _hydrate_batch_view(
-            b, history_map, include_item_details=True, viewer_user=user
+            b, history_map, include_item_details=True, viewer_user=user, allow_admin_audit=is_audit_view
         )
         if dirty:
             db_upsert_batch(b)
         if finished_now:
             trigger_auto = True
+    if is_audit_view:
+        db_log_audit(user["id"], "admin_inspect_batch", batch_id, f"owner={owner_name_audit}")
     if trigger_auto:
         _maybe_auto_trigger_trend(batch_id)
     return JSONResponse({"ok": True, "batch": pub})
@@ -5438,20 +5480,25 @@ def organize_history_record(record_id: str, payload: HistoryOrganizePayload, req
 
 
 @app.get("/api/library")
-def get_asset_library(request: Request, scope: str = "all", team: str = "") -> JSONResponse:
-    """Authorized archive view filtered by scope (all | mine | private | team | public) and optional team."""
+def get_asset_library(request: Request, scope: str = "all", team: str = "", owner_user_id: str = "") -> JSONResponse:
+    """Authorized archive view filtered by scope (all | mine | private | team | public | admin_all) and optional team/owner."""
     user = _require_user(request)
+    is_audit_scope = str(scope or "").strip().lower() == "admin_all"
+    if is_audit_scope and not is_admin_user(user):
+        raise HTTPException(status_code=403, detail="仅管理员可使用全员巡检视角")
     all_history = [_enrich_record_ids(h) for h in _load_history()]
     history_map = {h.get("id"): h for h in all_history}
-    history = filter_by_scope(user, all_history, scope=scope, team_filter=team)
+    history = filter_by_scope(user, all_history, scope=scope, team_filter=team, owner_user_id=owner_user_id)
 
     with _BATCH_LOCK:
         raw_batches = load_batches()
-        visible_batches = filter_by_scope(user, raw_batches, scope=scope, team_filter=team)
+        visible_batches = filter_by_scope(user, raw_batches, scope=scope, team_filter=team, owner_user_id=owner_user_id)
         hydrated_batches: List[Dict[str, Any]] = []
         rec_to_batches: Dict[str, List[Dict[str, str]]] = {}
         for b in visible_batches:
-            pub, _, _ = _hydrate_batch_view(b, history_map, include_item_details=False, viewer_user=user)
+            pub, _, _ = _hydrate_batch_view(
+                b, history_map, include_item_details=False, viewer_user=user, allow_admin_audit=is_audit_scope
+            )
             hydrated_batches.append(pub)
             b_ref = {"id": b.get("id") or "", "name": b.get("name") or "未命名合集"}
             seen_in_b: Set[str] = set()
@@ -5469,6 +5516,8 @@ def get_asset_library(request: Request, scope: str = "all", team: str = "") -> J
     months_set: Set[str] = set()
     cat_counts: Dict[str, int] = {}
     starred_cnt = 0
+    lib_rec_ids = [str(r.get("id") or "") for r in history if r.get("id")]
+    lib_notes_map = get_annotations_summary_map(lib_rec_ids, viewer_user=user, records_by_id=history_map)
 
     for rec in history:
         rid = str(rec.get("id") or "")
@@ -5533,6 +5582,7 @@ def get_asset_library(request: Request, scope: str = "all", team: str = "") -> J
             "flow_preview": " → ".join((rep.get("flow_chain") or [])[:5]),
             "tags": seg_tags[:4],
             "batches": rec_to_batches.get(rid, []),
+            "annotations": lib_notes_map.get(rid) or {"tags": [], "comment_count": 0, "latest_comment": None, "recent_comments": []},
         })
 
     for b in sorted_batches:
@@ -5551,6 +5601,7 @@ def get_asset_library(request: Request, scope: str = "all", team: str = "") -> J
         },
         "assets": assets,
         "batches": sorted_batches,
+        "admin_users": list_all_users_with_stats() if is_admin_user(user) else [],
     })
 
 
@@ -5764,9 +5815,10 @@ def export_batch_weekly_csv(batch_id: str, request: Request) -> Response:
         b = db_get_batch(batch_id)
         if not b:
             raise HTTPException(status_code=404, detail="未找到该素材合集")
-        if not can_view_entity(user, b):
+        if not can_view_entity(user, b, allow_admin_audit=True):
             raise HTTPException(status_code=403, detail="无权限导出该私人或非本组复盘合集")
-        pub, _, _ = _hydrate_batch_view(b, history_map, include_item_details=True, viewer_user=user)
+        is_audit_csv = is_admin_user(user) and not can_view_entity(user, b, allow_admin_audit=False)
+        pub, _, _ = _hydrate_batch_view(b, history_map, include_item_details=True, viewer_user=user, allow_admin_audit=is_audit_csv)
 
     weekly_map = ((pub.get("trend_report") or {}).get("material_weekly_briefs") or {})
     buf = io.StringIO()
@@ -5778,7 +5830,7 @@ def export_batch_weekly_csv(batch_id: str, request: Request) -> Response:
             continue
         rid = str(it.get("record_id") or "").strip()
         rec = history_map.get(rid) if rid else None
-        if rec is not None and not can_view_record(user, rec, batch_granted_ids=granted_ids):
+        if rec is not None and not can_view_record(user, rec, batch_granted_ids=granted_ids, allow_admin_audit=is_audit_csv):
             continue
         did = str(it.get("design_id") or "").strip()
         mid = str(it.get("material_id") or "").strip()
@@ -5822,3 +5874,10 @@ def trigger_batch_trend(batch_id: str, payload: BatchTrendPayload, request: Requ
             raise HTTPException(status_code=404, detail="未找到该素材合集")
         pub, _, _ = _hydrate_batch_view(b, history_map, include_item_details=True, viewer_user=user)
     return JSONResponse({"ok": True, "batch": pub})
+
+
+register_material_notes_routes(
+    app,
+    require_user_fn=_require_user,
+    get_batch_granted_ids_fn=get_batch_granted_record_ids,
+)

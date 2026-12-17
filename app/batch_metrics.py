@@ -79,16 +79,160 @@ _COL_ALIASES: Dict[str, Tuple[str, ...]] = {
         "spend",
         "cost",
     ),
-    "roles": ("去重创角数", "创角数", "小游戏创角数", "新增创角", "去重创角", "注册数-小游戏创角数", "roles"),
-    "role_cost": ("去重创角单价", "创角单价", "创角成本", "role_cost"),
-    "payers": ("期内付费人数", "付费人数", "首次付费数", "至今付费人数", "首日付费人数", "payers"),
-    "pay_amt": ("期内付费金额", "付费金额", "期内付费", "当日付费", "pay_amt"),
-    "pay_rate": ("期内付费率", "首日付费率", "付费率", "首次付费率", "至今付费率", "pay_rate"),
-    "arpu": ("期内付费arpu", "期内arpu", "首日付费arpu", "首日arpu", "付费arpu", "至今付费arpu", "arpu"),
-    "roi": ("期内回本率", "至今回本率", "回本率", "首日回本率", "当日付费roi", "roi"),
-    "ret1": ("次日留存率", "次日注册留存率", "次留率", "次留", "ret1"),
-    "ret3": ("3日留存率", "三日留存率", "3留率", "3留", "ret3"),
-    "ret7": ("7日留存率", "七日留存率", "7留率", "7留", "ret7"),
+    "roles": (
+        "去重创角数",
+        "创角数",
+        "小游戏创角数",
+        "新增创角",
+        "新增创角数",
+        "去重创角",
+        "注册数-小游戏创角数",
+        "去重注册数",
+        "新增注册数",
+        "新增注册",
+        "首日注册数",
+        "首日注册",
+        "注册数",
+        "去重注册",
+        "注册人数",
+        "新增账号数",
+        "新增账号",
+        "新增用户数",
+        "新增用户",
+        "去重激活数",
+        "新增激活数",
+        "激活数",
+        "新增激活",
+        "激活设备数",
+        "创角",
+        "注册",
+        "roles",
+    ),
+    "role_cost": (
+        "去重创角单价",
+        "创角单价",
+        "创角成本",
+        "新增注册成本",
+        "去重注册成本",
+        "注册成本",
+        "注册单价",
+        "激活成本",
+        "激活单价",
+        "role_cost",
+    ),
+    "payers": (
+        "期内付费人数",
+        "付费人数",
+        "首次付费数",
+        "至今付费人数",
+        "首日付费人数",
+        "新增付费人数",
+        "首日新增付费人数",
+        "去重付费人数",
+        "付费用户数",
+        "付费账号数",
+        "payers",
+    ),
+    "pay_amt": (
+        "期内付费金额",
+        "付费金额",
+        "期内付费",
+        "当日付费",
+        "新增付费金额",
+        "首日付费金额",
+        "首日付费",
+        "至今付费金额",
+        "总付费金额",
+        "充值金额",
+        "付费总额",
+        "pay_amt",
+    ),
+    "pay_rate": (
+        "期内付费率",
+        "首日付费率",
+        "付费率",
+        "首次付费率",
+        "至今付费率",
+        "新增付费率",
+        "注册付费率",
+        "激活付费率",
+        "首日注册付费率",
+        "pay_rate",
+    ),
+    "arpu": (
+        "期内付费arpu",
+        "期内arpu",
+        "首日付费arpu",
+        "首日arpu",
+        "付费arpu",
+        "至今付费arpu",
+        "期内付费arppu",
+        "首日付费arppu",
+        "付费arppu",
+        "arppu",
+        "人均付费",
+        "arpu",
+    ),
+    "roi": (
+        "期内回本率",
+        "至今回本率",
+        "回本率",
+        "首日回本率",
+        "当日付费roi",
+        "首日付费roi",
+        "首日roi",
+        "当日roi",
+        "期内roi",
+        "至今roi",
+        "首日回本",
+        "期内回本",
+        "至今回本",
+        "roi",
+    ),
+    "ret1": (
+        "次日留存率",
+        "次日注册留存率",
+        "次留率",
+        "次留",
+        "次日留存",
+        "首日留存率",
+        "首日留存",
+        "注册次留",
+        "注册次日留存",
+        "注册次日留存率",
+        "激活次留",
+        "1日留存率",
+        "1日留存",
+        "d1留存率",
+        "d1留存",
+        "ret1",
+    ),
+    "ret3": (
+        "3日留存率",
+        "三日留存率",
+        "3留率",
+        "3留",
+        "3日留存",
+        "三日留存",
+        "3日注册留存率",
+        "三日注册留存率",
+        "d3留存率",
+        "d3留存",
+        "ret3",
+    ),
+    "ret7": (
+        "7日留存率",
+        "七日留存率",
+        "7留率",
+        "7留",
+        "7日留存",
+        "七日留存",
+        "7日注册留存率",
+        "七日注册留存率",
+        "d7留存率",
+        "d7留存",
+        "ret7",
+    ),
     "video_url": ("星广链接", "链接", "视频链接", "原片链接", "素材链接", "video_url", "url"),
 }
 
@@ -533,6 +677,55 @@ def _detect_block_title_above(grid: List[List[str]], header_idx: int, fallback_i
     return f"数据区块 {fallback_idx + 1}"
 
 
+def _effective_roles(row: Dict[str, Any]) -> float:
+    """Return explicit roles when present, or recover integer roles from payers / pay_rate_pct (or spend / role_cost)."""
+    roles = max(0.0, _safe_float(row.get("roles")))
+    if roles > 0:
+        return roles
+    payers = max(0.0, _safe_float(row.get("payers")))
+    pay_rate = max(0.0, _safe_float(row.get("pay_rate_pct")))
+    if payers > 0 and pay_rate > 0:
+        est = round(payers / (pay_rate / 100.0))
+        if est >= 1:
+            return float(est)
+    spend = max(0.0, _safe_float(row.get("spend")))
+    role_cost = max(0.0, _safe_float(row.get("role_cost")))
+    if spend > 0 and role_cost > 0:
+        est = round(spend / role_cost)
+        if est >= 1:
+            return float(est)
+    return 0.0
+
+
+def _weighted_pct(rows: List[Dict[str, Any]], field: str) -> float:
+    """Compute roles-weighted average for a percentage metric, falling back cleanly to spend-weighted or simple mean."""
+    pos = [r for r in rows if float(r.get(field) or 0.0) > 0]
+    if not pos:
+        return 0.0
+    known_roles_rows = [
+        r for r in rows if float(r.get("roles") or 0.0) > 0 and float(r.get("spend") or 0.0) > 0
+    ]
+    avg_rc = (
+        sum(float(r["spend"]) for r in known_roles_rows) / sum(float(r["roles"]) for r in known_roles_rows)
+        if known_roles_rows
+        else 0.0
+    )
+    w_sum = 0.0
+    w_tot = 0.0
+    for r in pos:
+        v = float(r.get(field) or 0.0)
+        w = float(r.get("roles") or 0.0)
+        if w <= 0:
+            sp = float(r.get("spend") or 0.0)
+            w = (sp / avg_rc) if (avg_rc > 0 and sp > 0) else sp
+        if w > 0:
+            w_sum += v * w
+            w_tot += w
+    if w_tot > 0:
+        return round(w_sum / w_tot, 1)
+    return round(sum(float(r.get(field) or 0.0) for r in pos) / len(pos), 1)
+
+
 def _accumulate_retention(
     ret_acc: Dict[str, Dict[str, List[float]]],
     did: str,
@@ -540,18 +733,20 @@ def _accumulate_retention(
     ret1: float,
     ret3: float,
     ret7: float,
+    spend: float = 0.0,
 ) -> None:
     acc = ret_acc.setdefault(did, {"ret1": [0.0, 0.0], "ret3": [0.0, 0.0], "ret7": [0.0, 0.0]})
-    if roles > 0:
+    weight = roles if roles > 0 else spend
+    if weight > 0:
         if ret1 > 0:
-            acc["ret1"][0] += ret1 * roles
-            acc["ret1"][1] += roles
+            acc["ret1"][0] += ret1 * weight
+            acc["ret1"][1] += weight
         if ret3 > 0:
-            acc["ret3"][0] += ret3 * roles
-            acc["ret3"][1] += roles
+            acc["ret3"][0] += ret3 * weight
+            acc["ret3"][1] += weight
         if ret7 > 0:
-            acc["ret7"][0] += ret7 * roles
-            acc["ret7"][1] += roles
+            acc["ret7"][0] += ret7 * weight
+            acc["ret7"][1] += weight
 
 
 def _finalize_retention(
@@ -678,15 +873,24 @@ def _parse_block_rows(
         else:
             roi = 0.0
 
-        role_cost = round((spend / roles), 1) if roles > 0 else max(0.0, round(_safe_float(_cell(row, "role_cost")), 1))
+        raw_role_cost = max(0.0, round(_safe_float(_cell(row, "role_cost")), 1))
+        if roles <= 0:
+            if payers > 0 and pay_rate > 0:
+                roles = float(max(1, round(payers / (pay_rate / 100.0))))
+            elif spend > 0 and raw_role_cost > 0:
+                roles = float(max(1, round(spend / raw_role_cost)))
+
+        role_cost = round((spend / roles), 1) if roles > 0 else raw_role_cost
         vurl = _sanitize_video_url(_cell(row, "video_url")[:2048])[:2048]
         name = _cell(row, "name")[:300]
         src = _cell(row, "source")[:120]
 
-        _accumulate_retention(ret_acc, did, roles, ret1, ret3, ret7)
+        _accumulate_retention(ret_acc, did, roles, ret1, ret3, ret7, spend=spend)
 
         if did in merged_by_id:
             prev = merged_by_id[did]
+            prev_spend_before = float(prev.get("spend") or 0.0)
+            prev_pr_before = float(prev.get("pay_rate_pct") or 0.0)
             prev["spend"] = round(prev["spend"] + spend, 2)
             prev["roles"] = round(prev["roles"] + roles, 1)
             prev["payers"] = round(prev["payers"] + payers, 1)
@@ -698,7 +902,16 @@ def _parse_block_rows(
             if not prev["video_url"] and vurl:
                 prev["video_url"] = vurl
             prev["role_cost"] = round(prev["spend"] / prev["roles"], 1) if prev["roles"] > 0 else 0.0
-            prev["pay_rate_pct"] = round(prev["payers"] / prev["roles"] * 100.0, 2) if prev["roles"] > 0 else 0.0
+            if prev["roles"] > 0:
+                prev["pay_rate_pct"] = round(prev["payers"] / prev["roles"] * 100.0, 2)
+            elif pay_rate > 0 or prev_pr_before > 0:
+                pr_w = (prev_pr_before * prev_spend_before if prev_pr_before > 0 else 0.0) + (
+                    pay_rate * spend if pay_rate > 0 else 0.0
+                )
+                pr_d = (prev_spend_before if prev_pr_before > 0 else 0.0) + (spend if pay_rate > 0 else 0.0)
+                prev["pay_rate_pct"] = round(pr_w / pr_d, 2) if pr_d > 0 else max(prev_pr_before, pay_rate)
+            else:
+                prev["pay_rate_pct"] = 0.0
             prev["arpu"] = round(prev["pay_amt"] / prev["payers"], 1) if prev["payers"] > 0 else 0.0
             prev["roi_pct"] = round(prev["pay_amt"] / prev["spend"] * 100.0, 2) if prev["spend"] > 0 else 0.0
             _finalize_retention(prev, ret_acc, did, ret1, ret3, ret7)
@@ -778,9 +991,10 @@ def _merge_metric_rows(row_lists: List[List[Dict[str, Any]]]) -> List[Dict[str, 
             if not did:
                 continue
             r_spend = max(0.0, _safe_float(r.get("spend")))
-            r_roles = max(0.0, _safe_float(r.get("roles")))
+            r_roles = _effective_roles(r)
             r_payers = max(0.0, _safe_float(r.get("payers")))
             r_pay_amt = max(0.0, _safe_float(r.get("pay_amt")))
+            r_pay_rate = max(0.0, _safe_float(r.get("pay_rate_pct")))
             r_ret1 = max(0.0, _safe_float(r.get("ret1_pct")))
             r_ret3 = max(0.0, _safe_float(r.get("ret3_pct")))
             r_ret7 = max(0.0, _safe_float(r.get("ret7_pct")))
@@ -788,7 +1002,7 @@ def _merge_metric_rows(row_lists: List[List[Dict[str, Any]]]) -> List[Dict[str, 
             r_src = str(r.get("source") or "").strip()[:120]
             r_vurl = str(r.get("video_url") or "").strip()[:2048]
 
-            _accumulate_retention(ret_acc, did, r_roles, r_ret1, r_ret3, r_ret7)
+            _accumulate_retention(ret_acc, did, r_roles, r_ret1, r_ret3, r_ret7, spend=r_spend)
 
             if did not in merged:
                 row_copy = dict(r)
@@ -798,6 +1012,7 @@ def _merge_metric_rows(row_lists: List[List[Dict[str, Any]]]) -> List[Dict[str, 
                 row_copy["video_url"] = r_vurl
                 row_copy["spend"] = round(r_spend, 2)
                 row_copy["roles"] = round(r_roles, 1)
+                row_copy["role_cost"] = round(r_spend / r_roles, 1) if r_roles > 0 else max(0.0, _safe_float(r.get("role_cost")))
                 row_copy["payers"] = round(r_payers, 1)
                 row_copy["pay_amt"] = round(r_pay_amt, 2)
                 row_copy["ret1_pct"] = r_ret1
@@ -806,6 +1021,8 @@ def _merge_metric_rows(row_lists: List[List[Dict[str, Any]]]) -> List[Dict[str, 
                 merged[did] = row_copy
             else:
                 prev = merged[did]
+                prev_spend_before = float(prev.get("spend") or 0.0)
+                prev_pr_before = float(prev.get("pay_rate_pct") or 0.0)
                 prev["spend"] = round(prev["spend"] + r_spend, 2)
                 prev["roles"] = round(prev["roles"] + r_roles, 1)
                 prev["payers"] = round(prev["payers"] + r_payers, 1)
@@ -817,7 +1034,16 @@ def _merge_metric_rows(row_lists: List[List[Dict[str, Any]]]) -> List[Dict[str, 
                 if not prev.get("video_url") and r_vurl:
                     prev["video_url"] = r_vurl
                 prev["role_cost"] = round(prev["spend"] / prev["roles"], 1) if prev["roles"] > 0 else 0.0
-                prev["pay_rate_pct"] = round(prev["payers"] / prev["roles"] * 100.0, 2) if prev["roles"] > 0 else 0.0
+                if prev["roles"] > 0:
+                    prev["pay_rate_pct"] = round(prev["payers"] / prev["roles"] * 100.0, 2)
+                elif r_pay_rate > 0 or prev_pr_before > 0:
+                    pr_w = (prev_pr_before * prev_spend_before if prev_pr_before > 0 else 0.0) + (
+                        r_pay_rate * r_spend if r_pay_rate > 0 else 0.0
+                    )
+                    pr_d = (prev_spend_before if prev_pr_before > 0 else 0.0) + (r_spend if r_pay_rate > 0 else 0.0)
+                    prev["pay_rate_pct"] = round(pr_w / pr_d, 2) if pr_d > 0 else max(prev_pr_before, r_pay_rate)
+                else:
+                    prev["pay_rate_pct"] = 0.0
                 prev["arpu"] = round(prev["pay_amt"] / prev["payers"], 1) if prev["payers"] > 0 else 0.0
                 prev["roi_pct"] = round(prev["pay_amt"] / prev["spend"] * 100.0, 2) if prev["spend"] > 0 else 0.0
                 _finalize_retention(prev, ret_acc, did, r_ret1, r_ret3, r_ret7)
@@ -1001,19 +1227,24 @@ def parse_metrics_upload(filename: str, raw_bytes: bytes) -> List[Dict[str, Any]
 
 
 def detect_whale_outlier(row: Dict[str, Any]) -> Tuple[bool, str]:
-    """Flag statistical noise driven by a single/double whale or tiny role sample."""
+    """Flag statistical noise driven by a single/double whale or tiny role sample (safe for both mini-game & high-ARPU iOS)."""
     arpu = float(row.get("arpu") or 0.0)
     roi = float(row.get("roi_pct") or 0.0)
-    roles = float(row.get("roles") or 0.0)
+    roles = _effective_roles(row)
     payers = float(row.get("payers") or 0.0)
-    if arpu >= 350 and payers > 0:
-        if payers <= 2:
-            return True, f"仅{int(payers)}人充¥{int(round(row.get('pay_amt') or 0))} (ARPU ¥{int(round(arpu))})"
+    pay_amt = float(row.get("pay_amt") or 0.0)
+    if payers > 0 and payers <= 2 and arpu >= 350 and (roi >= 20.0 or arpu >= 1000):
+        return True, f"仅{int(round(payers))}人充¥{int(round(pay_amt))} (ARPU ¥{int(round(arpu))})"
+    if payers > 2 and (
+        (arpu >= 800 and payers <= 8)
+        or (arpu >= 1500 and payers <= 15)
+        or (arpu >= 350 and payers <= 5 and roi >= 45.0)
+    ):
         return True, f"单大R拉高 (ARPU ¥{int(round(arpu))})"
-    if roi >= 150 and roles < 25:
-        return True, f"创角样本太小 (仅{int(roles)}角)"
-    if roi >= 100 and payers <= 3:
-        return True, f"付费人数极少 (仅{int(payers)}人)"
+    if roi >= 150 and roles > 0 and roles < 25:
+        return True, f"创角样本太小 (仅{int(round(roles))}角)"
+    if roi >= 100 and payers > 0 and payers <= 3:
+        return True, f"付费人数极少 (仅{int(round(payers))}人)"
     return False, ""
 
 
@@ -1106,6 +1337,9 @@ def _build_category_verdict(
         tag, reason = "扩量衍生", "留存回本双优"
         return "good", tag, reason, f"{tag}：{reason}"
     if roi >= max(32.0, base_roi + 6.0):
+        if spend_share < 1.5:
+            tag, reason = "小样本高回本", "消耗偏少 · 待补量验证"
+            return "potential", tag, reason, f"{tag}：{reason}"
         tag, reason = "重仓主力", "创角便宜 · ARPU高"
         return "good", tag, reason, f"{tag}：{reason}"
     if cat == "剧情 / 情怀向" and is_ex_whale and roi < base_roi:
@@ -1152,17 +1386,13 @@ def _aggregate_view(
     tot_roles = sum(r["roles"] for r in rows)
     tot_payers = sum(r["payers"] for r in rows)
     tot_pay = sum(r["pay_amt"] for r in rows)
-    r1_w = sum(r["ret1_pct"] * r["roles"] for r in rows if r["ret1_pct"] > 0 and r["roles"] > 0)
-    r1_r = sum(r["roles"] for r in rows if r["ret1_pct"] > 0 and r["roles"] > 0)
-    r3_w = sum(r["ret3_pct"] * r["roles"] for r in rows if r["ret3_pct"] > 0 and r["roles"] > 0)
-    r3_r = sum(r["roles"] for r in rows if r["ret3_pct"] > 0 and r["roles"] > 0)
 
     base_roi = round((tot_pay / tot_spend * 100.0), 1) if tot_spend > 0 else 0.0
-    base_pr = round((tot_payers / tot_roles * 100.0), 1) if tot_roles > 0 else 0.0
+    base_pr = round((tot_payers / tot_roles * 100.0), 1) if tot_roles > 0 else _weighted_pct(rows, "pay_rate_pct")
     base_arpu = round((tot_pay / tot_payers), 1) if tot_payers > 0 else 0.0
     base_rc = round((tot_spend / tot_roles), 1) if tot_roles > 0 else 0.0
-    base_ret1 = round((r1_w / r1_r), 1) if r1_r > 0 else 0.0
-    base_ret3 = round((r3_w / r3_r), 1) if r3_r > 0 else 0.0
+    base_ret1 = _weighted_pct(rows, "ret1_pct")
+    base_ret3 = _weighted_pct(rows, "ret3_pct")
 
     buckets: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for r in rows:
@@ -1174,16 +1404,12 @@ def _aggregate_view(
         c_roles = sum(x["roles"] for x in items)
         c_payers = sum(x["payers"] for x in items)
         c_pay = sum(x["pay_amt"] for x in items)
-        cr1_w = sum(x["ret1_pct"] * x["roles"] for x in items if x["ret1_pct"] > 0 and x["roles"] > 0)
-        cr1_r = sum(x["roles"] for x in items if x["ret1_pct"] > 0 and x["roles"] > 0)
-        cr3_w = sum(x["ret3_pct"] * x["roles"] for x in items if x["ret3_pct"] > 0 and x["roles"] > 0)
-        cr3_r = sum(x["roles"] for x in items if x["ret3_pct"] > 0 and x["roles"] > 0)
 
         c_roi = round((c_pay / c_spend * 100.0), 1) if c_spend > 0 else 0.0
-        c_pr = round((c_payers / c_roles * 100.0), 1) if c_roles > 0 else 0.0
+        c_pr = round((c_payers / c_roles * 100.0), 1) if c_roles > 0 else _weighted_pct(items, "pay_rate_pct")
         c_arpu = round((c_pay / c_payers), 1) if c_payers > 0 else 0.0
-        c_ret1 = round((cr1_w / cr1_r), 1) if cr1_r > 0 else 0.0
-        c_ret3 = round((cr3_w / cr3_r), 1) if cr3_r > 0 else 0.0
+        c_ret1 = _weighted_pct(items, "ret1_pct")
+        c_ret3 = _weighted_pct(items, "ret3_pct")
         c_share = round((c_spend / tot_spend * 100.0), 1) if tot_spend > 0 else 0.0
 
         v_level, v_tag, v_short, v_text = _build_category_verdict(
@@ -1211,7 +1437,9 @@ def _aggregate_view(
                 "name": x["name"] or wb.get("title") or x["design_id"],
                 "spend": x["spend"],
                 "roles": int(round(x["roles"])),
+                "role_cost": x["role_cost"],
                 "payers": int(round(x["payers"])),
+                "pay_amt": x["pay_amt"],
                 "pay_rate_pct": x["pay_rate_pct"],
                 "arpu": x["arpu"],
                 "ret1_pct": x["ret1_pct"],
@@ -1382,7 +1610,7 @@ def build_batch_perf_dashboard(
     for it in items:
         for cand_k in (it.get("design_id"), it.get("video_id"), it.get("material_id"), it.get("raw_query")):
             k = str(cand_k or "").strip()
-            if k and re.fullmatch(r"\d{4,12}", k):
+            if k and re.fullmatch(r"\d{4,24}", k):
                 batch_dids.add(k)
                 if k not in item_by_did:
                     item_by_did[k] = it
@@ -1402,10 +1630,20 @@ def build_batch_perf_dashboard(
             matched_batch_dids.add(did)
         if wb and (wb.get("plot_summary") or wb.get("record_id")):
             ai_watched_dids.add(did)
-        is_w, w_reason = detect_whale_outlier(r)
-        cat = classify_business_category(r, wb)
-        er = {
+        eff_roles = _effective_roles(r)
+        eff_spend = max(0.0, _safe_float(r.get("spend")))
+        eff_rc = max(0.0, _safe_float(r.get("role_cost")))
+        if eff_rc <= 0 and eff_roles > 0 and eff_spend > 0:
+            eff_rc = round(eff_spend / eff_roles, 1)
+        row_norm = {
             **r,
+            "roles": eff_roles,
+            "role_cost": eff_rc,
+        }
+        is_w, w_reason = detect_whale_outlier(row_norm)
+        cat = classify_business_category(row_norm, wb)
+        er = {
+            **row_norm,
             "is_whale": is_w,
             "outlier_reason": w_reason,
             "business_tag": cat,
@@ -1442,7 +1680,9 @@ def build_batch_perf_dashboard(
             "business_tag": x["business_tag"],
             "spend": x["spend"],
             "roles": int(round(x["roles"])),
+            "role_cost": x["role_cost"],
             "payers": int(round(x["payers"])),
+            "pay_amt": x["pay_amt"],
             "pay_rate_pct": x["pay_rate_pct"],
             "arpu": x["arpu"],
             "ret1_pct": x["ret1_pct"],
@@ -1486,6 +1726,7 @@ def build_batch_perf_dashboard(
             "video_url": x.get("video_url") or "",
         }
 
+    has_ret3 = any(float(r.get("ret3_pct") or 0.0) > 0 for r in enriched_rows)
     dashboard = {
         "filename": filename or "投放数据表",
         "uploaded_at": uploaded_at or datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -1494,6 +1735,7 @@ def build_batch_perf_dashboard(
         "ai_watched_count": len(ai_watched_dids),
         "ai_watched_spend_pct": round((ai_spend / raw_spend * 100.0), 1) if raw_spend > 0 else 0.0,
         "batch_total_count": len(items),
+        "has_ret3": has_ret3,
         **whale_summary,
         "views": {
             "ex_whale": ex_view,

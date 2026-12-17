@@ -16,7 +16,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261209b" />
+  <link rel="stylesheet" href="/static/style.css?v=20261217b" />
 </head>
 <body>
   <!-- Full-window drag overlay -->
@@ -42,6 +42,10 @@
         <span class="brand-divider" aria-hidden="true"></span>
         <span class="brand-sub">创意诊断中心</span>
       </div>
+      <nav id="suiteSwitcherNav" class="suite-switcher-nav hidden" aria-label="大工作台模块切换">
+        <a href="/" class="suite-nav-pill is-active">内部素材分析</a>
+        <a href="/adx" class="suite-nav-pill">ADX 爆款雷达 <span class="suite-beta-tag">内测</span></a>
+      </nav>
 
       <!-- Compact search mount when a report is open -->
       <div id="topbarSearchMount" class="topbar-search-mount hidden"></div>
@@ -169,7 +173,9 @@
               <button type="button" class="scope-seg-btn" data-home-scope="public">全组公开</button>
               <button type="button" class="scope-seg-btn" data-home-scope="team">组内分享</button>
               <button type="button" class="scope-seg-btn" data-home-scope="private">我的私人</button>
+              <button type="button" class="scope-seg-btn admin-only-ctrl hidden" data-home-scope="admin_all" title="仅管理员排查使用，平时默认不展示他人私密合集">巡检全员</button>
             </div>
+            <select id="homeAdminOwnerSelect" class="admin-owner-select hidden" aria-label="按成员巡检合集"></select>
           </div>
           <div style="display:flex;align-items:center;gap:12px;">
             <button id="homeNewBatchBtn" type="button" class="link-btn">+ 新建批量合集</button>
@@ -257,7 +263,13 @@
           <button type="button" class="scope-seg-btn" data-lib-scope="public">全组公开</button>
           <button type="button" class="scope-seg-btn" data-lib-scope="team">组内分享</button>
           <button type="button" class="scope-seg-btn" data-lib-scope="mine">我创建的</button>
+          <button type="button" class="scope-seg-btn admin-only-ctrl hidden" data-lib-scope="admin_all" title="仅管理员按需排查，默认不展示他人私密素材">管理员巡检</button>
         </div>
+        <select id="libAdminOwnerSelect" class="admin-owner-select hidden" aria-label="按成员巡检资产"></select>
+      </div>
+      <div id="libAdminAuditBanner" class="admin-audit-banner hidden">
+        <span id="libAdminAuditText">管理员巡检视角：可按成员查看全员素材与合集（含私密项，仅排查只读；切回「全部可见」即恢复日常干净列表）</span>
+        <button id="libExitAdminAuditBtn" type="button" class="mini-btn">退出巡检</button>
       </div>
 
       <!-- Tab 1: Organized Good Assets Library -->
@@ -328,6 +340,7 @@
             <span id="batchViewStatusPill" class="tag tag-brand mono-num"></span>
             <span id="batchViewSourcePill" class="tag tag-neutral hidden"></span>
             <span id="batchViewVisBadge" class="vis-pill is-public">全组公开</span>
+            <span id="batchAuditBadge" class="tag tag-info hidden">管理员巡检（只读）</span>
             <span id="batchViewOwnerTag" class="tag tag-neutral hidden"></span>
             <select id="batchCategorySelect" class="inline-cat-select" aria-label="合集归档分类" title="更改合集归档分类">
               <option value="周会复盘">周会复盘</option>
@@ -456,12 +469,15 @@
             <span id="materialIdPill" class="tag tag-neutral mono-num hidden"></span>
             <span id="audioModePill" class="tag tag-brand"></span>
             <span id="reportVisBadge" class="vis-pill is-public hidden"></span>
+            <span id="reportAuditBadge" class="tag tag-info hidden">管理员巡检（只读）</span>
             <button id="reportVisSettingsBtn" type="button" class="mini-btn hidden" title="调整该条素材的可见范围（仅自己 / 本组 / 全组公开）">权限设置</button>
           </div>
           <div id="reportMetaLine" class="asset-meta-line mono-num"></div>
           <div id="douyinStatsStrip" class="douyin-stats-strip hidden"></div>
+          <div id="reportPerfStrip" class="report-perf-strip hidden"></div>
         </div>
         <div class="report-actions">
+          <button id="reportPopWinBtn" type="button" class="action-btn hidden" title="将本条素材弹出为可拖拽对比小窗，支持与其他素材同屏对比">小窗对比</button>
           <button id="reportStarBtn" type="button" class="action-btn star-action-btn hidden" title="标为团队星标好素材，永久置顶沉淀">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><polygon points="8,1.8 9.9,5.7 14.2,6.3 11.1,9.3 11.8,13.6 8,11.6 4.2,13.6 4.9,9.3 1.8,6.3 6.1,5.7"/></svg>
             <span id="reportStarText">标为好素材</span>
@@ -642,6 +658,7 @@
           </div>
 
           <div id="studioScrollArea" class="studio-scroll-area">
+            <div id="reportNotesPanel" class="studio-sub-section report-notes-panel hidden"></div>
             <div id="audioDynamicsBox" class="studio-sub-section audio-box hidden"></div>
             <div id="transcriptBox" class="studio-sub-section transcript-box hidden"></div>
           </div>
@@ -1279,56 +1296,23 @@
           <button type="button" class="scope-seg-btn" data-hist-scope="mine">我的</button>
           <button type="button" class="scope-seg-btn" data-hist-scope="team">组内</button>
           <button type="button" class="scope-seg-btn" data-hist-scope="public">公开</button>
+          <button type="button" class="scope-seg-btn admin-only-ctrl hidden" data-hist-scope="admin_all" title="仅管理员按需巡检全员记录">巡检</button>
         </div>
+        <select id="histAdminOwnerSelect" class="admin-owner-select hidden" style="margin-top:6px;width:100%;" aria-label="按成员巡检历史记录"></select>
       </div>
       <div id="historyList" class="history-list"></div>
     </div>
   </div>
 
-  <!-- Draggable Quick-Inspect Floating Window (watch video + plot summary without leaving dashboard!) -->
-  <div id="quickInspectWin" class="quick-inspect-win hidden" role="dialog" aria-label="素材速览小窗">
-    <div id="quickInspectDragBar" class="qi-head" title="按住此处可拖动小窗到屏幕任意位置">
-      <div class="qi-head-left">
-        <span class="qi-grip" aria-hidden="true">
-          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="3" cy="3" r="1"/><circle cx="7" cy="3" r="1"/><circle cx="3" cy="7" r="1"/><circle cx="7" cy="7" r="1"/><circle cx="3" cy="11" r="1"/><circle cx="7" cy="11" r="1"/></svg>
-        </span>
-        <span id="qiBadgePill" class="qi-id-pill mono-num">#01 · 200003</span>
-        <span id="qiTitleText" class="qi-title">加载中…</span>
-      </div>
-      <div class="qi-head-actions">
-        <button id="qiOpenFullBtn" type="button" class="qi-hdr-btn" title="进入完整双栏深度拆解页">完整拆解</button>
-        <button id="qiCloseBtn" type="button" class="qi-close-btn" aria-label="关闭速览小窗" title="关闭（Esc）">
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-    </div>
-    <div class="qi-media-box">
-      <video id="qiVideo" controls playsinline preload="metadata"></video>
-      <img id="qiImage" class="hidden" alt="素材画面" />
-      <div id="qiMediaEmpty" class="qi-media-empty hidden">暂无视频/关键帧预览</div>
-    </div>
-    <div id="qiBody" class="qi-body">
-      <div class="qi-meta-row mono-num" id="qiMetaRow"></div>
-      <div class="qi-summary-box">
-        <div class="qi-summary-k">这条素材讲什么</div>
-        <div id="qiPlotText" class="qi-summary-v">加载中…</div>
-      </div>
-      <div id="qiVoBox" class="qi-vo-box hidden">
-        <span class="qi-vo-k">开场口播</span>
-        <span id="qiVoText" class="qi-vo-v"></span>
-      </div>
-      <div id="qiSegsWrap" class="qi-segs-wrap">
-        <div class="qi-segs-title">剧情分镜节点（点击直接跳秒回放）</div>
-        <div id="qiSegsList" class="qi-segs-list"></div>
-      </div>
-    </div>
-    <div class="qi-foot">
-      <div class="qi-foot-nav">
-        <button id="qiPrevBtn" type="button" class="mini-btn">上一条</button>
-        <button id="qiNextBtn" type="button" class="mini-btn">下一条</button>
-      </div>
-      <button id="qiCopyRowBtn" type="button" class="mini-btn">复制周报行</button>
-    </div>
+  <!-- Multi-Window Draggable Quick-Inspect & Compare Layer (open multiple videos side-by-side!) -->
+  <div id="quickInspectLayer" class="quick-inspect-layer" aria-label="多开视频对比小窗层"></div>
+  <div id="qiCompareDock" class="qi-compare-dock hidden" role="toolbar" aria-label="多开对比小窗控制条">
+    <span id="qiDockCount" class="qi-dock-count mono-num">对比小窗 0/6</span>
+    <button id="qiDockTileBtn" type="button" class="qi-dock-btn" title="自动等宽并排平铺所有小窗对比观看">并排对比</button>
+    <button id="qiDockPlayAllBtn" type="button" class="qi-dock-btn" title="同步播放所有已开视频小窗">同步播放</button>
+    <button id="qiDockPauseAllBtn" type="button" class="qi-dock-btn" title="暂停所有视频小窗">全部暂停</button>
+    <button id="qiDockMuteAllBtn" type="button" class="qi-dock-btn" title="一键静音所有视频小窗">全静音</button>
+    <button id="qiDockCloseAllBtn" type="button" class="qi-dock-btn is-danger" title="关闭全部对比小窗">全部关闭</button>
   </div>
 
   <!-- Floating Hover Preview for Material ID Chips -->
@@ -1362,6 +1346,7 @@
             <div id="perfVmFlowText" class="perf-vm-flow-v"></div>
           </div>
           <div class="perf-vm-actions">
+            <button id="perfVmToFloatBtn" type="button" class="action-btn hidden" title="转为可拖拽对比小窗，支持多视频同屏对比">转为对比小窗</button>
             <button id="perfVmOpenReportBtn" type="button" class="action-btn action-primary hidden">进入完整逐帧拆解报告</button>
             <a id="perfVmOpenRawLink" href="#" target="_blank" rel="noopener noreferrer" class="action-btn hidden">新标签打开原片</a>
           </div>
@@ -1592,6 +1577,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261209b"></script>
+  <script src="/static/app.js?v=20261217c"></script>
 </body>
 </html>

@@ -24,8 +24,9 @@ const state = {
   geminiWebUrl: "https://gemini.google.com/app",
   aiStudioUrl: "https://aistudio.google.com/prompts/new_chat",
   batchPerfMode: "ex_whale", // "ex_whale" | "raw"
-  batchPerfSort: "default", // "default" | "spend" | "roi" | "ret1" | "pay_rate"
+  batchPerfSort: "default", // "default" | "spend" | "pay_amt" | "roi" | "ret1" | "pay_rate"
   batchPerfFilter: "all", // "all" | "__whale__" | <category>
+  batchUserTagFilter: "all", // "all" | "__has_notes__" | <user tag>
   batchPerfBatchId: "",
   perfVideoMap: {},
   currentUser: null,
@@ -45,6 +46,10 @@ const state = {
   homeBatchScope: "all",
   libScope: "all",
   historyScope: "all",
+  adminUsers: [],
+  homeAuditOwnerId: "",
+  libAuditOwnerId: "",
+  histAuditOwnerId: "",
   batchCreateVis: "private",
   visModalMode: "private",
 };
@@ -1916,6 +1921,9 @@ async function loadMeta() {
     if (Array.isArray(data.products) && data.products.length) {
       mergeProductOptions(data.products);
     }
+    if (Array.isArray(data.admin_users)) {
+      state.adminUsers = data.admin_users;
+    }
     state.hasAdmin = data.has_admin !== false;
     state.hasAnyUser = data.has_any_user !== false;
     state.requiresBootstrapToken = Boolean(data.requires_bootstrap_token);
@@ -1939,6 +1947,10 @@ async function loadMeta() {
       } else {
         envBadge.classList.add("hidden");
       }
+    }
+    const suiteNav = $("suiteSwitcherNav");
+    if (suiteNav) {
+      suiteNav.classList.toggle("hidden", !Boolean(data.adx_radar_enabled));
     }
     state.geminiConfigured = Boolean(data.gemini_configured);
     state.geminiModel = data.gemini_model || "gemini-3-flash-preview";
@@ -2164,7 +2176,6 @@ async function runAnalyze({ demoMode = "" } = {}) {
     return;
   }
   const navSeq = ++__viewNavSeq;
-  closeQuickInspectWin();
   state.activeBatchContext = null;
 
   $("submitBtn").disabled = true;
@@ -2377,7 +2388,6 @@ async function reanalyzeCurrentWithOllama(overrideContentMode = "") {
     return;
   }
   const navSeq = ++__viewNavSeq;
-  closeQuickInspectWin();
   if (rec.id) invalidateQuickRecordCache(rec.id);
   const useEngine =
     state.analysisMode === "remote_ollama"
@@ -2751,10 +2761,32 @@ function renderReport(record) {
   $("jobErrorCard")?.classList.add("hidden");
   $("batchViewSection")?.classList.add("hidden");
   $("libraryViewSection")?.classList.add("hidden");
-  closeQuickInspectWin();
   setWorkspaceMode("report");
   $("reportSection").classList.remove("hidden");
   syncReportBatchPresenterBar(record);
+
+  // Sync Performance Metrics Strip, Compare Window button, and Team Notes Panel
+  renderReportPerfStrip(record);
+  const popWinBtn = $("reportPopWinBtn");
+  if (popWinBtn) {
+    const canPop = Boolean(record && record.id && record.source_label !== "拉片示范");
+    popWinBtn.classList.toggle("hidden", !canPop);
+    popWinBtn.onclick = canPop
+      ? () => {
+          const ctxBatch = (state.activeBatchContext && state.activeBatchContext.batch) || null;
+          const ctxItems = ctxBatch
+            ? (ctxBatch.items || []).filter((it) => it.status === "completed" && it.record_id && !it.missing_record)
+            : [];
+          openQuickInspectWin(record.id, {
+            batch: ctxBatch,
+            items: ctxItems,
+            weeklyMap: (ctxBatch && ctxBatch.trend_report && ctxBatch.trend_report.material_weekly_briefs) || {},
+            perfMetrics: resolvePerfMetricsForRecord(record.id, record, ctxBatch),
+          });
+        }
+      : null;
+  }
+  renderReportNotesPanel(record);
 
   // Sync Star, Archive Category & Visibility controls inside Single Report Header (strictly gated on can_edit!)
   const isRealRecForLib = Boolean(state.batchEnabled && record.id && record.source_label !== "拉片示范");
@@ -2789,6 +2821,10 @@ function renderReport(record) {
     } else {
       rVisBadge.classList.add("hidden");
     }
+  }
+  const rAuditBadge = $("reportAuditBadge");
+  if (rAuditBadge) {
+    rAuditBadge.classList.toggle("hidden", !Boolean(record && record.admin_audit_view));
   }
   if (rVisBtn) {
     rVisBtn.classList.toggle("hidden", !canEditRec);
@@ -3974,7 +4010,9 @@ async function openHistoryDrawer(q = "") {
   $("historyDrawer").classList.remove("hidden");
   const reqSeq = ++__historyReqSeq;
   const scope = state.historyScope || "all";
-  const res = await fetch(`/api/history?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}`);
+  const ownerParam = scope === "admin_all" && state.histAuditOwnerId ? `&owner_user_id=${encodeURIComponent(state.histAuditOwnerId)}` : "";
+  syncAdminAuditControls();
+  const res = await fetch(`/api/history?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}${ownerParam}`);
   if (reqSeq !== __historyReqSeq) return;
   if (!res.ok) return;
   const data = await res.json();
@@ -4072,9 +4110,7 @@ async function openHistoryDrawer(q = "") {
           throw new Error(d.detail || `删除失败 (HTTP ${r.status})`);
         }
         invalidateQuickRecordCache(delId);
-        if (qiState.recordId === delId) {
-          closeQuickInspectWin();
-        }
+        closeQuickInspectWin({ recordId: delId });
         showToast("已删除该条历史记录");
         loadHomeRecentHistory();
         openHistoryDrawer($("historySearchInput")?.value || "");
@@ -4684,7 +4720,9 @@ async function loadHomeBatches() {
   }
   try {
     const scope = state.homeBatchScope || "all";
-    const res = await fetch(`/api/batches?scope=${encodeURIComponent(scope)}`);
+    const ownerParam = scope === "admin_all" && state.homeAuditOwnerId ? `&owner_user_id=${encodeURIComponent(state.homeAuditOwnerId)}` : "";
+    syncAdminAuditControls();
+    const res = await fetch(`/api/batches?scope=${encodeURIComponent(scope)}${ownerParam}`);
     if (!res.ok) return;
     const data = await res.json();
     const list = data.items || [];
@@ -5387,9 +5425,6 @@ async function openBatchView(batchId, updateHash = true) {
   }
   stopJobTimers();
   const navSeq = ++__viewNavSeq;
-  if (!qiState.batch || qiState.batch.id !== batchId) {
-    closeQuickInspectWin();
-  }
   try {
     const res = await fetch(`/api/batches/${encodeURIComponent(batchId)}`);
     if (navSeq !== __viewNavSeq) return;
@@ -5446,9 +5481,23 @@ function shortMaterialName(title, matId = "") {
   return s || (matId ? `素材 ${matId}` : "未命名素材");
 }
 
+function formatCompactMatId(rawId) {
+  const s = String(rawId || "").trim();
+  if (!s) return "";
+  if (/^\d{14,}$/.test(s)) {
+    return `抖音·…${s.slice(-6)}`;
+  }
+  return s;
+}
+
 function buildBatchItemLookup(batch) {
   const byKey = new Map();
   const ordered = [];
+  const registerKey = (k, info, overwrite = true) => {
+    const key = String(k || "").trim();
+    if (!key) return;
+    if (overwrite || !byKey.has(key)) byKey.set(key, info);
+  };
   (batch.items || []).forEach((it, idx) => {
     const info = {
       idx: idx + 1,
@@ -5464,15 +5513,21 @@ function buildBatchItemLookup(batch) {
       duration: it.duration || "",
       audio_mode: it.audio_mode || "",
       hook_preview: it.hook_preview || it.flow_preview || "",
+      perf_metrics: it.perf_metrics || null,
+      annotations: it.annotations || null,
     };
     ordered.push(info);
-    [info.material_id, info.design_id, info.raw_query].forEach((k) => {
-      if (k && /^\d{4,10}$/.test(k)) byKey.set(k, info);
+    // Support 4..24-digit IDs (MKT/Zeus 5-8 digits AND Douyin 18-20 digit video IDs) + exact record_id/raw_query
+    [info.material_id, info.design_id, info.record_id].forEach((k) => {
+      if (k) registerKey(k, info, true);
     });
-    const mNums = info.fullTitle.match(/\b\d{5,8}\b/g) || [];
-    mNums.forEach((n) => {
-      if (!byKey.has(n)) byKey.set(n, info);
-    });
+    if (info.raw_query) {
+      if (/^\d{4,24}$/.test(info.raw_query)) registerKey(info.raw_query, info, true);
+      const qNums = info.raw_query.match(/\d{4,24}/g) || [];
+      qNums.forEach((n) => registerKey(n, info, false));
+    }
+    const mNums = info.fullTitle.match(/\b\d{5,22}\b/g) || [];
+    mNums.forEach((n) => registerKey(n, info, false));
   });
   return { byKey, ordered };
 }
@@ -5481,17 +5536,26 @@ function resolveBatchItemsFromIds(idList, lookup, fallbackText = "") {
   const found = [];
   const seen = new Set();
   const pushKey = (k) => {
-    const key = String(k || "").trim();
-    if (!key) return;
-    const hit = lookup.byKey.get(key);
-    if (hit && hit.record_id && !seen.has(hit.record_id)) {
-      seen.add(hit.record_id);
-      found.push(hit);
+    const raw = String(k || "").trim();
+    if (!raw) return;
+    const direct = lookup.byKey.get(raw);
+    if (direct && direct.record_id && !seen.has(direct.record_id)) {
+      seen.add(direct.record_id);
+      found.push(direct);
+      return;
+    }
+    const nums = raw.match(/\d{4,24}/g) || [];
+    for (const n of nums) {
+      const hit = lookup.byKey.get(n);
+      if (hit && hit.record_id && !seen.has(hit.record_id)) {
+        seen.add(hit.record_id);
+        found.push(hit);
+      }
     }
   };
   (Array.isArray(idList) ? idList : []).forEach(pushKey);
   if (fallbackText) {
-    const nums = String(fallbackText).match(/\b\d{5,8}\b/g) || [];
+    const nums = String(fallbackText).match(/\b\d{4,24}\b/g) || [];
     nums.forEach(pushKey);
   }
   return found;
@@ -5503,13 +5567,37 @@ function renderVisualMaterialChips(items, showGoArrow = false, maxVisible = 4) {
   const uid = "mc_" + Math.random().toString(36).slice(2, 8);
   const renderOne = (it, hiddenCls = "") => {
     const primaryId = it.design_id || it.material_id || it.raw_query;
+    const displayId = formatCompactMatId(primaryId);
+    const pm = it.perf_metrics || null;
+    const ann = getCachedAnnotations(it.record_id) || it.annotations || null;
+    const noteCnt = (ann && ann.comment_count) || 0;
+    const tagCnt = (ann && Array.isArray(ann.tags) ? ann.tags.length : 0);
+    let perfBadge = "";
+    if (pm && (Number(pm.spend || 0) > 0 || Number(pm.pay_amt || 0) > 0 || Number(pm.roi_pct || 0) > 0)) {
+      const pCls = pm.is_whale
+        ? "is-whale"
+        : Number(pm.roi_pct || 0) >= 30
+        ? "is-good"
+        : Number(pm.roi_pct || 0) < 15
+        ? "is-bad"
+        : "";
+      const spendTxt = fmtCompactYuan(pm.spend);
+      const roiTxt = `${Math.round(Number(pm.roi_pct || 0))}%`;
+      perfBadge = `<span class="mat-chip-perf ${pCls} mono-num" title="消耗 ${esc(fmtYuan(pm.spend))} · 付费 ${esc(fmtYuan(pm.pay_amt))} · 回本 ${esc(Number(pm.roi_pct || 0).toFixed(1))}%">${esc(spendTxt)}·${esc(roiTxt)}</span>`;
+    }
+    const noteBadge =
+      noteCnt > 0 || tagCnt > 0
+        ? `<span class="mat-chip-note-dot mono-num" title="${tagCnt}个标签 · ${noteCnt}条评论">${noteCnt > 0 ? `评${noteCnt}` : `标${tagCnt}`}</span>`
+        : "";
     return `
-      <button type="button" class="mat-visual-chip ${hiddenCls}" data-jump-rec="${esc(it.record_id)}" data-hover-idx="${it.idx}" ${hiddenCls ? `data-extra-group="${uid}"` : ""} title="点击打开可移动速览小窗（不跳页直接看剧情+播放原片）">
+      <button type="button" class="mat-visual-chip ${hiddenCls}" data-jump-rec="${esc(it.record_id)}" data-hover-idx="${it.idx}" ${hiddenCls ? `data-extra-group="${uid}"` : ""} title="ID: ${esc(primaryId)} · 点击新开可拖拽对比小窗（支持同时多开视频对比）">
         ${it.thumb_url ? `<img class="mat-chip-thumb" src="${esc(it.thumb_url)}" alt="" loading="lazy" />` : ""}
         <span class="mat-chip-idx mono-num">#${String(it.idx).padStart(2, "0")}</span>
-        <span class="mat-chip-id mono-num">${esc(primaryId)}</span>
+        <span class="mat-chip-id mono-num">${esc(displayId)}</span>
         <span class="mat-chip-name">${esc(it.shortName)}</span>
-        ${showGoArrow ? `<span class="mat-chip-go">速览</span>` : ""}
+        ${perfBadge}
+        ${noteBadge}
+        ${showGoArrow ? `<span class="mat-chip-go">小窗</span>` : ""}
       </button>`;
   };
   const visibleHtml = (hasMore ? items.slice(0, maxVisible) : items).map((it) => renderOne(it)).join("");
@@ -5523,13 +5611,14 @@ function renderVisualMaterialChips(items, showGoArrow = false, maxVisible = 4) {
 function linkifyBatchText(text, lookup) {
   const raw = String(text || "");
   if (!raw) return "";
-  const parts = raw.split(/(\b\d{5,8}\b)/g);
+  const parts = raw.split(/(\b\d{4,24}\b)/g);
   return parts
     .map((part) => {
-      if (/^\d{5,8}$/.test(part)) {
+      if (/^\d{4,24}$/.test(part)) {
         const hit = lookup.byKey.get(part);
         if (hit && hit.record_id) {
-          return `<button type="button" class="inline-mat-ref mono-num" data-jump-rec="${esc(hit.record_id)}" data-hover-idx="${hit.idx}" title="点击看 #${String(hit.idx).padStart(2, "0")} ${esc(hit.fullTitle)}"><span class="inline-mat-idx">#${String(hit.idx).padStart(2, "0")}</span><span>${esc(part)}</span></button>`;
+          const disp = formatCompactMatId(part);
+          return `<button type="button" class="inline-mat-ref mono-num" data-jump-rec="${esc(hit.record_id)}" data-hover-idx="${hit.idx}" title="ID: ${esc(part)} · 点击看 #${String(hit.idx).padStart(2, "0")} ${esc(hit.fullTitle)}"><span class="inline-mat-idx">#${String(hit.idx).padStart(2, "0")}</span><span>${esc(disp)}</span></button>`;
         }
       }
       return esc(part);
@@ -5558,19 +5647,49 @@ function showBatchMatHoverPop(targetEl, info) {
   ]
     .filter(Boolean)
     .join(" · ");
+  const pm = info.perf_metrics || null;
+  let perfHtml = "";
+  if (pm) {
+    const roiCls = pm.is_whale ? "is-whale" : Number(pm.roi_pct || 0) >= 30 ? "is-good" : Number(pm.roi_pct || 0) < 15 ? "is-bad" : "";
+    const subParts = [
+      `付费 ${Number(pm.payers || 0)}人 (${Number(pm.pay_rate_pct || 0).toFixed(1)}%)`,
+      `ARPU ¥${Math.round(Number(pm.arpu || 0))}`,
+      `次留 ${Number(pm.ret1_pct || 0).toFixed(1)}%`,
+    ];
+    if (Number(pm.roles || 0) > 0) subParts.push(`${pm.roles}角`);
+    perfHtml = `
+      <div class="mat-hover-perf">
+        <div class="mat-hover-perf-grid mono-num">
+          <div class="mat-hover-perf-cell"><span class="mat-hover-perf-k">消耗</span><span class="mat-hover-perf-v">${esc(fmtYuan(pm.spend))}</span></div>
+          <div class="mat-hover-perf-cell"><span class="mat-hover-perf-k">付费金额</span><span class="mat-hover-perf-v">${esc(fmtYuan(pm.pay_amt))}</span></div>
+          <div class="mat-hover-perf-cell"><span class="mat-hover-perf-k">回本率</span><span class="mat-hover-perf-v ${roiCls}">${esc(Number(pm.roi_pct || 0).toFixed(1))}%</span></div>
+        </div>
+        <div class="mat-hover-perf-sub mono-num">${esc(subParts.join(" · "))}${pm.is_whale ? " · 撞大R" : ""}${pm.is_fallback_metrics && pm.metrics_source_batch ? ` · 关联自「${esc(pm.metrics_source_batch.slice(0, 12))}」` : ""}</div>
+      </div>`;
+  }
+  const ann = getCachedAnnotations(info.record_id) || info.annotations || null;
+  const tagsHtml =
+    ann && Array.isArray(ann.tags) && ann.tags.length
+      ? `<div class="mat-hover-tags">${ann.tags
+          .slice(0, 4)
+          .map((t) => `<span class="mat-tag-pill is-${esc(t.color || "blue")}">${esc(t.tag)}</span>`)
+          .join("")}</div>`
+      : "";
   pop.innerHTML = `
     ${info.thumb_url ? `<img class="mat-hover-thumb" src="${esc(info.thumb_url)}" alt="" />` : ""}
     <div class="mat-hover-body">
       <div class="mat-hover-title">#${String(info.idx).padStart(2, "0")} ${esc(info.fullTitle)}</div>
       ${idLine ? `<div class="mat-hover-meta mono-num">${esc(idLine)}</div>` : ""}
+      ${perfHtml}
+      ${tagsHtml}
       ${info.hook_preview ? `<div class="mat-hover-hook">${esc(info.hook_preview)}</div>` : ""}
-      <div class="mat-hover-cta">点击打开移动速览小窗（不离页直接看原片与剧情）</div>
+      <div class="mat-hover-cta">点击打开可拖拽对比小窗（支持同时多开视频对比）</div>
     </div>`;
   pop.classList.remove("hidden");
 
   const r = targetEl.getBoundingClientRect();
-  const pw = pop.offsetWidth || 264;
-  const ph = pop.offsetHeight || 220;
+  const pw = pop.offsetWidth || 304;
+  const ph = pop.offsetHeight || 260;
   let left = r.left;
   if (left + pw > window.innerWidth - 14) left = window.innerWidth - pw - 14;
   if (left < 12) left = 12;
@@ -5593,11 +5712,16 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
     hideBatchMatHoverPop();
     closeAllActionMenus();
   }
-  if ((prevBatchId && prevBatchId !== batch.id) || (!fromPoll && (!qiState.batch || qiState.batch.id !== batch.id))) {
-    closeQuickInspectWin();
-  }
   resetFloatingVideo({ pause: true, clearSrc: false });
   state.currentBatch = batch;
+  if (prevBatchId && prevBatchId !== batch.id) {
+    state.batchUserTagFilter = "all";
+  }
+  (batch.items || []).forEach((it) => {
+    if (it.record_id && it.annotations) {
+      seedAnnotationsCacheIfMissing(it.record_id, it.annotations);
+    }
+  });
 
   $("loadingSection")?.classList.add("hidden");
   $("jobErrorCard")?.classList.add("hidden");
@@ -5654,6 +5778,10 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
     const vMode = batch.visibility || "public";
     visBadge.textContent = batch.visibility_label || (vMode === "private" ? "仅自己可见" : vMode === "team" ? "组内分享" : "全组公开");
     visBadge.className = `vis-pill ${vMode === "private" ? "is-private" : vMode === "team" ? "is-team" : "is-public"}`;
+  }
+  const bAuditBadge = $("batchAuditBadge");
+  if (bAuditBadge) {
+    bAuditBadge.classList.toggle("hidden", !Boolean(batch && batch.admin_audit_view));
   }
   const ownerTag = $("batchViewOwnerTag");
   if (ownerTag) {
@@ -5888,10 +6016,14 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
             lookup,
             `${dd.core_formula || ""} ${(dd.expansion_ideas || []).map((e) => e.idea || "").join(" ")}`
           );
-          const exps = Array.isArray(dd.expansion_ideas) ? dd.expansion_ideas : [];
+          const extRefRe = /团队(?:人物池|画风库|剧情库|参考库|历史验证|武器展示画风库|外部单机\s*RPG\s*融合库)|外部单机\s*RPG\s*融合库|历史验证参考库/i;
+          const exps = (Array.isArray(dd.expansion_ideas) ? dd.expansion_ideas : []).filter((ex) => {
+            if (!ex || typeof ex !== "object") return false;
+            return !extRefRe.test(`${ex.basis || ""} ${ex.idea || ""}`);
+          });
           return `
           <div class="hook-dim-pane ${i === 0 ? "" : "hidden"}" data-hook-pane="dd_${i}">
-            <div class="hook-dim-caption">基于本批实测 + 团队历史验证参考库生成（点击任意设计 ID 弹出可拖动速览小窗，不离页直接看原片）</div>
+            <div class="hook-dim-caption">严格基于本批实测素材提炼（点击任意素材编号弹出可拖动速览小窗，不离页直接看原片）</div>
             ${dd.core_formula ? `<div class="deep-dive-formula-box"><strong>核心打法：</strong>${linkifyBatchText(dd.core_formula, lookup)}</div>` : ""}
             ${repItems.length ? `<div class="trend-hook-card"><div class="trend-hook-head"><span>代表好素材（点击小窗速览）</span></div>${renderVisualMaterialChips(repItems, true, 6)}</div>` : ""}
             ${
@@ -6203,10 +6335,10 @@ function openPerfVideoModal(vObj) {
   if (mGrid) {
     const boxes = [
       { k: "媒体消耗", v: fmtYuan(vObj.spend) },
+      { k: "期内付费金额", v: fmtYuan(vObj.pay_amt) },
       { k: "期内回本率", v: `${Number(vObj.roi_pct || 0).toFixed(1)}%` },
-      { k: "去重创角数", v: `${Number(vObj.roles || 0)} 角` },
       { k: "期内付费人数 / 率", v: `${Number(vObj.payers || 0)} 人 (${Number(vObj.pay_rate_pct || 0).toFixed(1)}%)` },
-      { k: "期内付费 ARPU", v: `¥${Math.round(Number(vObj.arpu || 0))}` },
+      { k: "去重创角数 / ARPU", v: `${Number(vObj.roles || 0)} 角 · ¥${Math.round(Number(vObj.arpu || 0))}` },
       { k: "次日留存 / 3日留存", v: `${Number(vObj.ret1_pct || 0).toFixed(1)}% / ${Number(vObj.ret3_pct || 0).toFixed(1)}%` },
     ];
     mGrid.innerHTML = boxes
@@ -6238,6 +6370,29 @@ function openPerfVideoModal(vObj) {
       sumBox.classList.remove("hidden");
     } else {
       sumBox.classList.add("hidden");
+    }
+  }
+
+  const toFloatBtn = $("perfVmToFloatBtn");
+  if (toFloatBtn) {
+    if (vObj.record_id) {
+      toFloatBtn.classList.remove("hidden");
+      toFloatBtn.onclick = () => {
+        closePerfVideoModal();
+        const b = state.currentBatch || null;
+        const completedItems = b
+          ? (b.items || []).filter((it) => it.status === "completed" && it.record_id && !it.missing_record)
+          : [];
+        openQuickInspectWin(vObj.record_id, {
+          batch: b,
+          items: completedItems,
+          weeklyMap: (b && b.trend_report && b.trend_report.material_weekly_briefs) || {},
+          perfMetrics: vObj,
+        });
+      };
+    } else {
+      toFloatBtn.classList.add("hidden");
+      toFloatBtn.onclick = null;
     }
   }
 
@@ -6343,11 +6498,14 @@ function renderBatchPerfDashboard(batch) {
       dash.whale_count > 0
         ? `含 ${dash.whale_count} 条大R/小样本（扛 ${dash.whale_pay_share_pct}% 充值）`
         : "未发现极端单大R异常项";
+    const hasRet3 = dash.has_ret3 !== false || Number(kpi.ret3_pct || 0) > 0;
+    const ret3SubTxt = hasRet3 ? `${esc(kpi.ret3_pct)}%` : "-";
+    const roleCostSubTxt = Number(kpi.role_cost || 0) > 0 ? `¥${esc(kpi.role_cost)}` : "-";
     kpiRow.innerHTML = `
       <div class="batch-kpi-box">
         <div class="batch-kpi-label">${mode === "ex_whale" ? "真实有效消耗" : "全量总消耗"}</div>
         <div class="batch-kpi-val mono-num">${esc(fmtYuan(kpi.spend))}</div>
-        <div class="batch-kpi-sub mono-num">共 ${esc(kpi.count)} 条 · 创角均价 ¥${esc(kpi.role_cost)}</div>
+        <div class="batch-kpi-sub mono-num">共 ${esc(kpi.count)} 条 · 创角均价 ${roleCostSubTxt}</div>
       </div>
       <div class="batch-kpi-box">
         <div class="batch-kpi-label">${mode === "ex_whale" ? "真实期内回本率" : "表观全量回本率"}</div>
@@ -6362,7 +6520,7 @@ function renderBatchPerfDashboard(batch) {
       <div class="batch-kpi-box">
         <div class="batch-kpi-label">真实 ARPU / 留存</div>
         <div class="batch-kpi-val mono-num">¥${esc(Math.round(Number(kpi.arpu || 0)))}</div>
-        <div class="batch-kpi-sub mono-num">次留 ${esc(kpi.ret1_pct)}% · 3留 ${esc(kpi.ret3_pct)}%</div>
+        <div class="batch-kpi-sub mono-num">次留 ${esc(kpi.ret1_pct)}% · 3留 ${ret3SubTxt}</div>
       </div>`;
   }
 
@@ -6401,6 +6559,7 @@ function renderBatchPerfDashboard(batch) {
   const tableWrap = $("batchPerfTableWrap");
   if (tableWrap) {
     const cats = Array.isArray(view.categories) ? view.categories : [];
+    const hasRet3Table = dash.has_ret3 !== false || cats.some((x) => Number(x.ret3_pct || 0) > 0);
     tableWrap.innerHTML = `
       <table class="perf-table">
         <thead>
@@ -6445,7 +6604,7 @@ function renderBatchPerfDashboard(batch) {
                 </td>
                 <td class="perf-col-num mono-num">
                   <div class="perf-cell-main">${esc(c.ret1_pct)}%</div>
-                  <div class="perf-cell-sub">3留 ${esc(c.ret3_pct)}%</div>
+                  <div class="perf-cell-sub">3留 ${hasRet3Table ? `${esc(c.ret3_pct)}%` : "-"}</div>
                 </td>
                 <td class="perf-col-roi">
                   <span class="perf-roi-pill is-${vLvl} mono-num">${esc(c.roi_pct)}%</span>
@@ -6539,10 +6698,22 @@ function renderBatchItemsMatrix(batch) {
   const tr = batch.trend_report;
   const rawItems = (batch.items || []).map((it, origIdx) => ({ ...it, __origIdx: origIdx }));
   const hasPerf = Boolean(batch.perf_dashboard);
+  const userTagCounts = new Map();
+  let hasNotesCount = 0;
+  for (const it of rawItems) {
+    const ann = getCachedAnnotations(it.record_id) || it.annotations || null;
+    const tList = (ann && Array.isArray(ann.tags)) ? ann.tags : [];
+    const cCnt = Number((ann && ann.comment_count) || 0);
+    if (tList.length > 0 || cCnt > 0) hasNotesCount++;
+    for (const t of tList) {
+      if (t && t.tag) userTagCounts.set(t.tag, (userTagCounts.get(t.tag) || 0) + 1);
+    }
+  }
+  const hasAnyUserNotes = hasNotesCount > 0;
 
-  // Render Sort & Filter Bar when performance data is attached
+  // Render Sort & Filter Bar when performance data OR team tags/comments exist
   if (filterBar) {
-    if (!hasPerf) {
+    if (!hasPerf && !hasAnyUserNotes) {
       filterBar.classList.add("hidden");
       filterBar.innerHTML = "";
     } else {
@@ -6558,6 +6729,7 @@ function renderBatchItemsMatrix(batch) {
       const sortOpts = [
         { k: "default", l: "默认顺序" },
         { k: "spend", l: "按消耗降序" },
+        { k: "pay_amt", l: "按付费降序" },
         { k: "roi", l: "按回本降序" },
         { k: "ret1", l: "按次留降序" },
         { k: "pay_rate", l: "按付费率降序" },
@@ -6570,25 +6742,50 @@ function renderBatchItemsMatrix(batch) {
       ];
       if (whaleCnt > 0) filterChips.push({ k: "__whale__", l: `仅看撞大R预警 (${whaleCnt})`, isWhale: true });
 
+      const userTagChips = [
+        { k: "all", l: "全部想法" },
+        { k: "__has_notes__", l: `已标/有评论 (${hasNotesCount})` },
+        ...Array.from(userTagCounts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map(([t, c]) => ({ k: t, l: `#${t} (${c})` })),
+      ];
+
       filterBar.innerHTML = `
-        <div class="perf-filter-group">
-          <span class="perf-filter-label">筛选标签：</span>
-          ${filterChips
-            .map(
-              (fc) =>
-                `<button type="button" class="perf-chip-btn ${fc.isWhale ? "is-whale-chip" : ""} ${state.batchPerfFilter === fc.k ? "is-active" : ""}" data-pf-cat="${esc(fc.k)}">${esc(fc.l)}</button>`
-            )
-            .join("")}
-        </div>
-        <div class="perf-filter-group">
-          <span class="perf-filter-label">排序：</span>
-          ${sortOpts
-            .map(
-              (so) =>
-                `<button type="button" class="perf-chip-btn ${state.batchPerfSort === so.k ? "is-active" : ""}" data-pf-sort="${esc(so.k)}">${esc(so.l)}</button>`
-            )
-            .join("")}
-        </div>`;
+        ${
+          hasPerf
+            ? `<div class="perf-filter-group">
+                 <span class="perf-filter-label">素材分类：</span>
+                 ${filterChips
+                   .map(
+                     (fc) =>
+                       `<button type="button" class="perf-chip-btn ${fc.isWhale ? "is-whale-chip" : ""} ${state.batchPerfFilter === fc.k ? "is-active" : ""}" data-pf-cat="${esc(fc.k)}">${esc(fc.l)}</button>`
+                   )
+                   .join("")}
+               </div>
+               <div class="perf-filter-group">
+                 <span class="perf-filter-label">排序：</span>
+                 ${sortOpts
+                   .map(
+                     (so) =>
+                       `<button type="button" class="perf-chip-btn ${state.batchPerfSort === so.k ? "is-active" : ""}" data-pf-sort="${esc(so.k)}">${esc(so.l)}</button>`
+                   )
+                   .join("")}
+               </div>`
+            : ""
+        }
+        ${
+          hasAnyUserNotes
+            ? `<div class="perf-filter-group">
+                 <span class="perf-filter-label">团队标签：</span>
+                 ${userTagChips
+                   .map(
+                     (uc) =>
+                       `<button type="button" class="perf-chip-btn ${state.batchUserTagFilter === uc.k ? "is-active" : ""}" data-pf-utag="${esc(uc.k)}">${esc(uc.l)}</button>`
+                   )
+                   .join("")}
+               </div>`
+            : ""
+        }`;
       filterBar.classList.remove("hidden");
 
       filterBar.querySelectorAll("[data-pf-cat]").forEach((b) => {
@@ -6603,6 +6800,12 @@ function renderBatchItemsMatrix(batch) {
           renderBatchItemsMatrix(state.currentBatch);
         });
       });
+      filterBar.querySelectorAll("[data-pf-utag]").forEach((b) => {
+        b.addEventListener("click", () => {
+          state.batchUserTagFilter = b.dataset.pfUtag || "all";
+          renderBatchItemsMatrix(state.currentBatch);
+        });
+      });
     }
   }
 
@@ -6614,8 +6817,19 @@ function renderBatchItemsMatrix(batch) {
       items = items.filter((it) => it.perf_metrics && it.perf_metrics.business_tag === state.batchPerfFilter);
     }
   }
+  if (state.batchUserTagFilter && state.batchUserTagFilter !== "all") {
+    items = items.filter((it) => {
+      const ann = getCachedAnnotations(it.record_id) || it.annotations || null;
+      const tList = (ann && Array.isArray(ann.tags)) ? ann.tags : [];
+      const cCnt = Number((ann && ann.comment_count) || 0);
+      if (state.batchUserTagFilter === "__has_notes__") {
+        return tList.length > 0 || cCnt > 0;
+      }
+      return tList.some((t) => t && t.tag === state.batchUserTagFilter);
+    });
+  }
   if (hasPerf && state.batchPerfSort !== "default") {
-    const keyMap = { spend: "spend", roi: "roi_pct", ret1: "ret1_pct", pay_rate: "pay_rate_pct" };
+    const keyMap = { spend: "spend", pay_amt: "pay_amt", roi: "roi_pct", ret1: "ret1_pct", pay_rate: "pay_rate_pct" };
     const field = keyMap[state.batchPerfSort];
     if (field) {
       items = [...items].sort((a, b) => {
@@ -6673,7 +6887,9 @@ function renderBatchItemsMatrix(batch) {
           short_name: it.title || "",
           business_tag: (pm && pm.business_tag) || "",
           spend: (pm && pm.spend) || 0,
+          pay_amt: (pm && pm.pay_amt) || 0,
           roles: (pm && pm.roles) || 0,
+          role_cost: (pm && pm.role_cost) || 0,
           payers: (pm && pm.payers) || 0,
           pay_rate_pct: (pm && pm.pay_rate_pct) || 0,
           arpu: (pm && pm.arpu) || 0,
@@ -6693,18 +6909,19 @@ function renderBatchItemsMatrix(batch) {
       const perfStripHtml = pm
         ? `<div class="card-perf-strip">
              <div class="card-perf-row mono-num">
-               <span>消耗 <strong>${esc(fmtYuan(pm.spend))}</strong> · ${esc(pm.roles)}角 · 付费 ${esc(Number(pm.pay_rate_pct || 0).toFixed(1))}%</span>
+               <span>消耗 <strong>${esc(fmtYuan(pm.spend))}</strong> · 付费 <strong>${esc(fmtYuan(pm.pay_amt))}</strong></span>
                <span class="perf-roi-pill ${roiPillClass(pm.roi_pct, pm.is_whale)}">回本 ${esc(Number(pm.roi_pct || 0).toFixed(1))}%</span>
              </div>
              <div class="card-perf-row">
-               <span class="muted-small mono-num">次留 ${esc(Number(pm.ret1_pct || 0).toFixed(1))}% · ARPU ¥${esc(Math.round(pm.arpu || 0))}</span>
-               <span style="display:flex;gap:4px;align-items:center;">
+               <span class="muted-small mono-num">${esc(pm.payers || 0)}人付费 (${esc(Number(pm.pay_rate_pct || 0).toFixed(1))}%) · 次留 ${esc(Number(pm.ret1_pct || 0).toFixed(1))}% · ARPU ¥${esc(Math.round(pm.arpu || 0))}</span>
+               <span style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                  ${pm.is_whale ? `<span class="card-perf-whale" title="${esc(pm.outlier_reason)}">撞大R预警</span>` : ""}
-                 <span class="card-perf-tag">${esc(pm.business_tag || "")}</span>
+                 ${pm.business_tag ? `<span class="card-perf-tag">${esc(pm.business_tag)}</span>` : ""}
                </span>
              </div>
            </div>`
         : "";
+      const notesBarHtml = isDone ? renderCardNotesBarHtml(it.record_id, it.annotations) : "";
 
       return `
       <div class="batch-item-card ${isDone ? "is-clickable" : ""}" data-record-id="${esc(it.record_id || "")}" data-item-id="${esc(it.item_id)}">
@@ -6726,11 +6943,12 @@ function renderBatchItemsMatrix(batch) {
               ? `<div class="batch-item-hook" style="color:var(--danger);">${esc(it.error || "诊断失败")}</div>`
               : `<div class="batch-item-hook" style="color:var(--brand);">${esc(it.stage || "后台处理中…")}</div>`
           }
+          ${notesBarHtml}
           <div class="batch-item-foot">
             <span>${esc(it.audio_mode || (isDone ? "点击讲片" : isRunning ? "后台排队/分析中" : "可重试或移除"))}</span>
             <div class="batch-item-foot-actions">
               ${canPlayDirect ? `<button type="button" class="mini-btn batch-play-direct-btn" data-perf-vid-key="${esc(perfKey)}" title="在本页弹窗直接播放原片">播原片</button>` : ""}
-              ${isDone ? `<button type="button" class="mini-btn batch-quick-win-btn" data-quick-rec-id="${esc(it.record_id)}" title="弹出可移动速览小窗，不跳页直接看剧情和播放原片">小窗速览</button>` : ""}
+              ${isDone ? `<button type="button" class="mini-btn batch-quick-win-btn" data-quick-rec-id="${esc(it.record_id)}" title="弹出可拖拽对比小窗，支持同时多开多个视频对比">对比小窗</button>` : ""}
               ${isDone ? `<button type="button" class="mini-btn batch-copy-brief-btn" data-copy-idx="${idx}" title="复制该条 3 列周报行">复制行</button>` : ""}
               ${isFailed && batch.can_edit ? `<button type="button" class="mini-btn batch-retry-item-btn" data-retry-item-id="${esc(it.item_id)}" title="重新拉取并分析该素材">重试</button>` : ""}
               ${batch.can_edit ? `<button type="button" class="mini-btn batch-remove-item-btn" data-remove-item-id="${esc(it.item_id)}" title="从此合集移除（不删历史记录）">移出</button>` : ""}
@@ -6743,10 +6961,12 @@ function renderBatchItemsMatrix(batch) {
 
   grid.querySelectorAll(".batch-item-card.is-clickable").forEach((card) => {
     card.addEventListener("click", (e) => {
-      if (e.target.closest("button")) return;
+      if (e.target.closest("button") || e.target.closest(".card-notes-bar")) return;
       openRecordFromBatch(batch, card.dataset.recordId);
     });
   });
+
+  bindCardNotesBars(grid);
 
   grid.querySelectorAll(".batch-play-direct-btn").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -7442,7 +7662,6 @@ async function openLibraryView(defaultTab = "assets", updateHash = true) {
   const navSeq = ++__viewNavSeq;
   closeAllActionMenus();
   hideBatchMatHoverPop();
-  closeQuickInspectWin();
   resetFloatingVideo({ pause: true, clearSrc: false });
   $("loadingSection")?.classList.add("hidden");
   $("jobErrorCard")?.classList.add("hidden");
@@ -7464,11 +7683,18 @@ async function openLibraryView(defaultTab = "assets", updateHash = true) {
 
   try {
     const sc = state.libScope || "all";
-    const r = await fetch(`/api/library?scope=${encodeURIComponent(sc)}`);
+    const ownerParam = sc === "admin_all" && state.libAuditOwnerId ? `&owner_user_id=${encodeURIComponent(state.libAuditOwnerId)}` : "";
+    syncAdminAuditControls();
+    const r = await fetch(`/api/library?scope=${encodeURIComponent(sc)}${ownerParam}`);
     if (navSeq !== __viewNavSeq) return;
     if (!r.ok) throw new Error("加载好素材资产库失败");
     const data = await r.json();
     if (navSeq !== __viewNavSeq) return;
+    if (Array.isArray(data.admin_users)) {
+      state.adminUsers = data.admin_users;
+      populateAdminOwnerSelects();
+      syncAdminAuditControls();
+    }
     libState.data = data;
     hydrateLibraryFiltersAndSummary();
     renderLibraryAssets();
@@ -7559,7 +7785,10 @@ function getFilteredLibraryAssets() {
     if (libState.audio === "non_vo" && !a.is_non_vo) return false;
     if (libState.orient && a.orientation !== libState.orient) return false;
     if (kw) {
-      const hay = `${a.title} ${a.material_id} ${a.design_id} ${a.hook_preview} ${a.flow_preview} ${(a.tags || []).join(" ")} ${(a.batches || []).map((b) => b.name).join(" ")}`.toLowerCase();
+      const ann = getCachedAnnotations(a.id) || a.annotations || null;
+      const uTags = (ann && Array.isArray(ann.tags) ? ann.tags.map((t) => t.tag).join(" ") : "");
+      const uComment = (ann && ann.latest_comment && ann.latest_comment.content) || "";
+      const hay = `${a.title} ${a.material_id} ${a.design_id} ${a.hook_preview} ${a.flow_preview} ${(a.tags || []).join(" ")} ${uTags} ${uComment} ${(a.batches || []).map((b) => b.name).join(" ")}`.toLowerCase();
       if (!hay.includes(kw)) return false;
     }
     return true;
@@ -7650,6 +7879,21 @@ function renderLibraryAssets() {
     const catOpts = allCats
       .map((c) => `<option value="${esc(c)}" ${a.archive_category === c ? "selected" : ""}>${esc(c)}</option>`)
       .join("");
+    if (a.annotations) seedAnnotationsCacheIfMissing(a.id, a.annotations);
+    const pm = a.perf_metrics || null;
+    const libPerfHtml = pm
+      ? `<div class="card-perf-strip">
+           <div class="card-perf-row mono-num">
+             <span>消耗 <strong>${esc(fmtYuan(pm.spend))}</strong> · 付费 <strong>${esc(fmtYuan(pm.pay_amt))}</strong></span>
+             <span class="perf-roi-pill ${roiPillClass(pm.roi_pct, pm.is_whale)}">回本 ${esc(Number(pm.roi_pct || 0).toFixed(1))}%</span>
+           </div>
+           <div class="card-perf-row">
+             <span class="muted-small mono-num">${esc(pm.payers || 0)}人付费 (${esc(Number(pm.pay_rate_pct || 0).toFixed(1))}%) · 次留 ${esc(Number(pm.ret1_pct || 0).toFixed(1))}%</span>
+             ${pm.is_whale ? `<span class="card-perf-whale" title="${esc(pm.outlier_reason)}">撞大R</span>` : ""}
+           </div>
+         </div>`
+      : "";
+    const libNotesHtml = renderCardNotesBarHtml(a.id, a.annotations);
 
     return `
     <div class="lib-asset-card ${a.starred ? "is-starred" : ""}" data-open-rec-id="${esc(a.id)}">
@@ -7669,8 +7913,10 @@ function renderLibraryAssets() {
       <div class="batch-item-body">
         <div class="batch-item-title" title="${esc(a.title)}">${esc(a.title)}</div>
         <div class="batch-item-meta mono-num">${esc(idMeta)}${a.owner_name ? ` · ${esc(a.owner_name)}` : ""}</div>
+        ${libPerfHtml}
         ${batchPills ? `<div class="lib-asset-batches">${batchPills}</div>` : ""}
         <div class="batch-item-hook">${esc(a.hook_preview || a.flow_preview || "点击查看完整分镜拆解")}</div>
+        ${libNotesHtml}
         <div class="batch-item-foot">
           ${
             a.can_edit
@@ -7678,7 +7924,7 @@ function renderLibraryAssets() {
               : `<span class="tag tag-neutral">${esc(a.archive_category || "已归档")}</span>`
           }
           <div class="batch-item-foot-actions">
-            <button type="button" class="mini-btn lib-quick-win-btn" data-lib-quick-id="${esc(a.id)}" title="弹出可移动速览小窗，不跳页看原片与剧情">小窗速览</button>
+            <button type="button" class="mini-btn lib-quick-win-btn" data-lib-quick-id="${esc(a.id)}" title="弹出可拖拽对比小窗，支持同时多开对比观看">对比小窗</button>
             <button type="button" class="mini-btn lib-copy-brief-btn" data-lib-copy-id="${esc(a.id)}" title="复制该条 3 列周报行">复制行</button>
           </div>
         </div>
@@ -7743,7 +7989,7 @@ function renderLibraryAssets() {
 
   container.querySelectorAll("[data-open-rec-id]").forEach((card) => {
     card.addEventListener("click", async (e) => {
-      if (e.target.closest("button") || e.target.closest("select")) return;
+      if (e.target.closest("button") || e.target.closest("select") || e.target.closest(".card-notes-bar")) return;
       const rid = card.dataset.openRecId;
       const navSeq = ++__viewNavSeq;
       state.activeBatchContext = null;
@@ -7795,10 +8041,20 @@ function renderLibraryAssets() {
         plot_summary: a.plot_summary,
         flow_preview: a.flow_preview,
         hook_preview: a.hook_preview,
+        perf_metrics: a.perf_metrics || null,
+        annotations: a.annotations || null,
       }));
-      openQuickInspectWin(btn.dataset.libQuickId, { batch: null, items: fakeItems, weeklyMap: {} });
+      const targetItem = fakeItems.find((x) => x.record_id === btn.dataset.libQuickId);
+      openQuickInspectWin(btn.dataset.libQuickId, {
+        batch: null,
+        items: fakeItems,
+        weeklyMap: {},
+        perfMetrics: (targetItem && targetItem.perf_metrics) || null,
+      });
     });
   });
+
+  bindCardNotesBars(container);
 
   container.querySelectorAll(".lib-copy-brief-btn").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -8035,22 +8291,681 @@ function setQuickRecordCache(id, rec) {
 function invalidateQuickRecordCache(id = "") {
   if (!id) {
     __quickRecordCache.clear();
+    if (typeof __annotationsCache !== "undefined") __annotationsCache.clear();
+    if (typeof __openCardNotesDrawers !== "undefined") __openCardNotesDrawers.clear();
   } else {
     __quickRecordCache.delete(id);
   }
 }
 
-const qiState = {
-  recordId: "",
-  batch: null,
-  items: [],
-  weeklyMap: {},
-  curIdx: -1,
-  customPos: null,
+/* ============================================================
+ * Shared Performance Metrics Helpers + Team Annotations (Tags & Comments)
+ * + Multi-Window Draggable & Resizable Video Compare Manager
+ * ============================================================ */
+const PRESET_MATERIAL_TAGS = [
+  { tag: "可复用钩子", color: "blue" },
+  { tag: "前3秒吸睛", color: "blue" },
+  { tag: "口播很强", color: "purple" },
+  { tag: "转化好", color: "green" },
+  { tag: "高消耗跑量", color: "green" },
+  { tag: "适合翻拍", color: "teal" },
+  { tag: "可换前贴", color: "teal" },
+  { tag: "画面优质", color: "blue" },
+  { tag: "痛点精准", color: "purple" },
+  { tag: "待优化", color: "orange" },
+  { tag: "大R慎参考", color: "red" },
+];
+
+const __annotationsCache = new Map(); // recordId -> { tags, comments, comment_count, latest_comment, recent_comments, loadedFull }
+const __openCardNotesDrawers = new Set(); // recordIds currently expanded in batch/library cards
+
+function fmtCompactYuan(val) {
+  const n = Number(val || 0);
+  if (n >= 10000) return `¥${(n / 10000).toFixed(1)}万`;
+  if (n >= 1000) return `¥${(n / 1000).toFixed(1)}k`;
+  return `¥${Math.round(n)}`;
+}
+
+function formatTimecodeMMSS(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+function resolvePerfMetricsForRecord(recordId, rec = null, batch = null, explicitPm = null) {
+  if (explicitPm && typeof explicitPm === "object" && !explicitPm.is_fallback_metrics) return explicitPm;
+  const targetBatch = batch || (state.activeBatchContext && state.activeBatchContext.batch) || null;
+  if (targetBatch && targetBatch.perf_dashboard && Array.isArray(targetBatch.items)) {
+    const hit = targetBatch.items.find(
+      (it) =>
+        (recordId && it.record_id === recordId) ||
+        (rec && rec.design_id && String(it.design_id || "") === String(rec.design_id))
+    );
+    if (hit && hit.perf_metrics && !hit.perf_metrics.is_fallback_metrics) return hit.perf_metrics;
+  }
+  return null;
+}
+
+function renderQiPerfBoxHtml(pm, { canImport = false } = {}) {
+  if (!pm) {
+    return `
+      <div class="qi-perf-empty">
+        <span>暂无投放消耗与付费数据</span>
+        ${canImport ? `<button type="button" class="mini-btn qi-go-import-btn">导入投放数据</button>` : ""}
+      </div>`;
+  }
+  const roiNum = Number(pm.roi_pct || 0);
+  const roiCls = pm.is_whale ? "is-whale" : roiNum >= 30 ? "is-good" : roiNum < 15 ? "is-bad" : "is-brand";
+  const srcText = pm.is_fallback_metrics && pm.metrics_source_batch
+    ? `关联自「${pm.metrics_source_batch}」`
+    : pm.metrics_source_file || (pm.business_tag ? `分类：${pm.business_tag}` : "投放消耗与付费");
+  const subItems = [
+    `ARPU ¥${Math.round(Number(pm.arpu || 0))}`,
+    Number(pm.roles || 0) > 0
+      ? `创角 ${Number(pm.roles || 0)}${Number(pm.role_cost || 0) > 0 ? ` (¥${Number(pm.role_cost).toFixed(1)})` : ""}`
+      : "",
+    `次留 ${Number(pm.ret1_pct || 0).toFixed(1)}%`,
+    Number(pm.ret3_pct || 0) > 0 ? `3留 ${Number(pm.ret3_pct || 0).toFixed(1)}%` : "",
+  ].filter(Boolean);
+  return `
+    <div class="qi-perf-box">
+      <div class="qi-perf-head">
+        <span>投放消耗与付费数据</span>
+        <span class="qi-perf-src" title="${esc(srcText)}">${esc(srcText)}</span>
+      </div>
+      <div class="qi-perf-grid mono-num">
+        <div class="qi-perf-cell">
+          <span class="qi-perf-k">消耗</span>
+          <span class="qi-perf-v">${esc(fmtYuan(pm.spend))}</span>
+        </div>
+        <div class="qi-perf-cell">
+          <span class="qi-perf-k">付费金额</span>
+          <span class="qi-perf-v">${esc(fmtYuan(pm.pay_amt))}</span>
+        </div>
+        <div class="qi-perf-cell">
+          <span class="qi-perf-k">回本率</span>
+          <span class="qi-perf-v ${roiCls}">${esc(roiNum.toFixed(1))}%</span>
+        </div>
+        <div class="qi-perf-cell">
+          <span class="qi-perf-k">付费人数/率</span>
+          <span class="qi-perf-v">${esc(Number(pm.payers || 0))}人·${esc(Number(pm.pay_rate_pct || 0).toFixed(1))}%</span>
+        </div>
+      </div>
+      <div class="qi-perf-subline mono-num">
+        <span>${esc(subItems.join(" · "))}</span>
+      </div>
+      ${
+        pm.is_whale && pm.outlier_reason
+          ? `<div class="qi-perf-whale">撞大R预警：${esc(pm.outlier_reason)}</div>`
+          : ""
+      }
+    </div>`;
+}
+
+function renderReportPerfStrip(record) {
+  const strip = $("reportPerfStrip");
+  if (!strip) return;
+  const ctxBatch = (state.activeBatchContext && state.activeBatchContext.batch) || null;
+  const pm = resolvePerfMetricsForRecord(record && record.id, record, ctxBatch);
+  if (!pm) {
+    strip.innerHTML = "";
+    strip.classList.add("hidden");
+    return;
+  }
+  const roiNum = Number(pm.roi_pct || 0);
+  const roiCls = pm.is_whale ? "" : roiNum >= 30 ? "is-good" : roiNum < 15 ? "is-bad" : "is-brand";
+  const srcLabel = pm.is_fallback_metrics && pm.metrics_source_batch
+    ? `数据来源：关联自「${pm.metrics_source_batch}」`
+    : pm.metrics_source_file
+    ? `数据来源：${pm.metrics_source_file}`
+    : "本合集已导入投放数据";
+  strip.innerHTML = `
+    <span class="report-perf-pill mono-num"><span>消耗</span><strong>${esc(fmtYuan(pm.spend))}</strong></span>
+    <span class="report-perf-pill mono-num"><span>付费充值</span><strong>${esc(fmtYuan(pm.pay_amt))}</strong></span>
+    <span class="report-perf-pill ${roiCls} mono-num"><span>回本率</span><strong>${esc(roiNum.toFixed(1))}%</strong></span>
+    <span class="report-perf-pill mono-num"><span>付费人数/率</span><strong>${esc(Number(pm.payers || 0))}人 (${esc(Number(pm.pay_rate_pct || 0).toFixed(1))}%)</strong></span>
+    <span class="report-perf-pill mono-num"><span>ARPU</span><strong>¥${esc(Math.round(Number(pm.arpu || 0)))}</strong></span>
+    ${Number(pm.roles || 0) > 0 ? `<span class="report-perf-pill mono-num"><span>创角</span><strong>${esc(Number(pm.roles || 0))}${Number(pm.role_cost || 0) > 0 ? ` (¥${Number(pm.role_cost).toFixed(1)})` : ""}</strong></span>` : ""}
+    <span class="report-perf-pill mono-num"><span>次留</span><strong>${esc(Number(pm.ret1_pct || 0).toFixed(1))}%</strong>${Number(pm.ret3_pct || 0) > 0 ? ` · 3留 ${esc(Number(pm.ret3_pct || 0).toFixed(1))}%` : ""}</span>
+    ${pm.is_whale ? `<span class="report-perf-pill is-whale" title="${esc(pm.outlier_reason || "")}">撞大R预警</span>` : ""}
+    <span class="report-perf-src-tag" title="${esc(srcLabel)}">${esc(srcLabel)}</span>`;
+  strip.classList.remove("hidden");
+}
+
+function seedAnnotationsCacheIfMissing(recordId, ann) {
+  if (!recordId || !ann || typeof ann !== "object") return;
+  const existing = __annotationsCache.get(recordId);
+  if (existing && existing.loadedFull) return;
+  __annotationsCache.set(recordId, {
+    tags: Array.isArray(ann.tags) ? ann.tags : [],
+    comments: Array.isArray(ann.comments) ? ann.comments : Array.isArray(ann.recent_comments) ? ann.recent_comments : [],
+    comment_count: Number(ann.comment_count || (Array.isArray(ann.comments) ? ann.comments.length : 0)),
+    latest_comment: ann.latest_comment || (Array.isArray(ann.comments) && ann.comments[0]) || null,
+    loadedFull: Array.isArray(ann.comments),
+  });
+}
+
+function getCachedAnnotations(recordId) {
+  if (!recordId) return null;
+  return __annotationsCache.get(recordId) || null;
+}
+
+function syncAnnotationsCache(recordId, data) {
+  if (!recordId || !data) return;
+  const normalized = {
+    tags: Array.isArray(data.tags) ? data.tags : [],
+    comments: Array.isArray(data.comments) ? data.comments : [],
+    comment_count: Number(data.comment_count != null ? data.comment_count : (Array.isArray(data.comments) ? data.comments.length : 0)),
+    latest_comment: data.latest_comment || (Array.isArray(data.comments) && data.comments[0]) || null,
+    recent_comments: Array.isArray(data.comments) ? data.comments.slice(0, 3) : [],
+    loadedFull: true,
+  };
+  __annotationsCache.set(recordId, normalized);
+
+  // Sync into cached record, currentRecord, currentBatch, and library data
+  const cachedRec = __quickRecordCache.get(recordId);
+  if (cachedRec) cachedRec.annotations = normalized;
+  if (state.currentRecord && state.currentRecord.id === recordId) {
+    state.currentRecord.annotations = normalized;
+  }
+  if (state.currentBatch && Array.isArray(state.currentBatch.items)) {
+    state.currentBatch.items.forEach((it) => {
+      if (it.record_id === recordId) it.annotations = normalized;
+    });
+  }
+  if (libState.data && Array.isArray(libState.data.assets)) {
+    libState.data.assets.forEach((a) => {
+      if (a.id === recordId) a.annotations = normalized;
+    });
+  }
+
+  // Live-refresh every mounted card notes bar for this recordId
+  const safeEscRecId =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(recordId)
+      : String(recordId).replace(/"/g, '\\"');
+  document.querySelectorAll(`.card-notes-bar[data-notes-rec-id="${safeEscRecId}"]`).forEach((barEl) => {
+    const wasOpen = __openCardNotesDrawers.has(recordId);
+    const parent = barEl.parentElement;
+    if (!parent) return;
+    const temp = document.createElement("div");
+    temp.innerHTML = renderCardNotesBarHtml(recordId, normalized);
+    const nextBar = temp.firstElementChild;
+    if (nextBar) {
+      barEl.replaceWith(nextBar);
+      bindSingleCardNotesBar(nextBar);
+      if (wasOpen) {
+        const drawer = nextBar.querySelector(".card-notes-drawer");
+        if (drawer) {
+          drawer.classList.remove("hidden");
+          renderNotesWidgetInto(drawer, recordId, { compact: true });
+        }
+      }
+    }
+  });
+
+  // Live-refresh any open floating compare windows for this recordId
+  qiWinMgr.windows.forEach((w) => {
+    if (w.recordId === recordId) {
+      const box = w.el.querySelector(".qi-notes-mount");
+      if (box) {
+        renderNotesWidgetInto(box, recordId, {
+          compact: true,
+          getVideoEl: () => w.el.querySelector(".qi-video"),
+        });
+      }
+    }
+  });
+
+  // Live-refresh single report notes panel
+  if (state.currentRecord && state.currentRecord.id === recordId && !$("reportSection")?.classList.contains("hidden")) {
+    renderReportNotesPanel(state.currentRecord);
+  }
+}
+
+async function fetchRecordAnnotations(recordId, force = false) {
+  if (!recordId) return null;
+  const cached = __annotationsCache.get(recordId);
+  if (cached && cached.loadedFull && !force) return cached;
+  try {
+    const r = await fetch(`/api/records/${encodeURIComponent(recordId)}/annotations`);
+    if (!r.ok) return cached || { tags: [], comments: [], comment_count: 0, latest_comment: null, loadedFull: true };
+    const d = await r.json();
+    syncAnnotationsCache(recordId, d);
+    return __annotationsCache.get(recordId);
+  } catch {
+    return cached || { tags: [], comments: [], comment_count: 0, latest_comment: null, loadedFull: true };
+  }
+}
+
+async function addMaterialTagApi(recordId, tag, color = "blue") {
+  const clean = String(tag || "").trim();
+  if (!recordId || !clean) return null;
+  try {
+    const r = await fetch(`/api/records/${encodeURIComponent(recordId)}/tags`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tag: clean, color }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "添加标签失败");
+    syncAnnotationsCache(recordId, d);
+    showToast(`已添加标签「${clean}」`);
+    return d;
+  } catch (err) {
+    showToast(err.message);
+    return null;
+  }
+}
+
+async function deleteMaterialTagApi(recordId, tagId) {
+  if (!recordId || !tagId) return null;
+  try {
+    const r = await fetch(`/api/records/${encodeURIComponent(recordId)}/tags/${encodeURIComponent(tagId)}`, {
+      method: "DELETE",
+      headers: DELETE_AUTH_HEADERS,
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "删除标签失败");
+    syncAnnotationsCache(recordId, d);
+    return d;
+  } catch (err) {
+    showToast(err.message);
+    return null;
+  }
+}
+
+async function addMaterialCommentApi(recordId, content, { timecodeSec = null, tags = [] } = {}) {
+  const clean = String(content || "").trim();
+  if (!recordId || !clean) return null;
+  try {
+    const body = { content: clean, tags };
+    if (timecodeSec != null && Number.isFinite(Number(timecodeSec))) {
+      body.timecode_sec = Number(timecodeSec);
+    }
+    const r = await fetch(`/api/records/${encodeURIComponent(recordId)}/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "发布评论失败");
+    syncAnnotationsCache(recordId, d);
+    showToast("已保存团队评论");
+    return d;
+  } catch (err) {
+    showToast(err.message);
+    return null;
+  }
+}
+
+async function deleteMaterialCommentApi(recordId, commentId) {
+  if (!recordId || !commentId) return null;
+  try {
+    const r = await fetch(`/api/records/${encodeURIComponent(recordId)}/comments/${encodeURIComponent(commentId)}`, {
+      method: "DELETE",
+      headers: DELETE_AUTH_HEADERS,
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || "删除评论失败");
+    syncAnnotationsCache(recordId, d);
+    showToast("已删除评论");
+    return d;
+  } catch (err) {
+    showToast(err.message);
+    return null;
+  }
+}
+
+function renderCardNotesBarHtml(recordId, fallbackAnn = null) {
+  if (!recordId) return "";
+  const ann = getCachedAnnotations(recordId) || fallbackAnn || { tags: [], comment_count: 0, latest_comment: null };
+  const tags = Array.isArray(ann.tags) ? ann.tags : [];
+  const cnt = Number(ann.comment_count || 0);
+  const latest = ann.latest_comment || null;
+  const tagsHtml = tags
+    .slice(0, 5)
+    .map(
+      (t) => `<span class="mat-tag-pill is-${esc(t.color || "blue")}" title="${t.created_by_name ? esc(`由 ${t.created_by_name} 标记`) : ""}">
+        <span>#${esc(t.tag)}</span>
+        ${t.can_delete ? `<button type="button" class="mat-tag-del" data-del-tag-id="${esc(t.id)}" title="移除标签">×</button>` : ""}
+      </span>`
+    )
+    .join("");
+  const triggerLabel = cnt > 0 ? `评论 ${cnt} · +标签` : tags.length > 0 ? `+ 标签/评论` : `+ 评论/标签`;
+  const isOpen = __openCardNotesDrawers.has(recordId);
+  return `
+    <div class="card-notes-bar" data-notes-rec-id="${esc(recordId)}">
+      <div class="card-notes-top">
+        <div class="card-notes-tags">${tagsHtml || `<span class="muted-small" style="font-size:11px;">暂无标签/评论</span>`}</div>
+        <button type="button" class="card-notes-trigger" data-toggle-notes-drawer="${esc(recordId)}">${esc(triggerLabel)}</button>
+      </div>
+      ${
+        latest
+          ? `<div class="card-latest-comment" title="${esc(latest.content)}">
+               <strong>${esc(latest.user_name || "同事")}</strong>${latest.timecode_sec != null ? `<span class="mono-num" style="color:var(--brand);margin-right:3px;">@${esc(formatTimecodeMMSS(latest.timecode_sec))}</span>` : ""}${esc(latest.content)}
+             </div>`
+          : ""
+      }
+      <div class="card-notes-drawer ${isOpen ? "" : "hidden"}" data-notes-drawer="${esc(recordId)}"></div>
+    </div>`;
+}
+
+function bindSingleCardNotesBar(barEl) {
+  if (!barEl) return;
+  const recId = barEl.dataset.notesRecId;
+  if (!recId) return;
+  barEl.addEventListener("click", (e) => e.stopPropagation());
+
+  barEl.querySelectorAll("[data-del-tag-id]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      deleteMaterialTagApi(recId, btn.dataset.delTagId);
+    });
+  });
+
+  const toggleBtn = barEl.querySelector("[data-toggle-notes-drawer]");
+  const drawer = barEl.querySelector(".card-notes-drawer");
+  if (toggleBtn && drawer) {
+    if (__openCardNotesDrawers.has(recId)) {
+      drawer.classList.remove("hidden");
+      renderNotesWidgetInto(drawer, recId, { compact: true });
+    }
+    toggleBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const willOpen = drawer.classList.contains("hidden");
+      if (willOpen) {
+        __openCardNotesDrawers.add(recId);
+        drawer.classList.remove("hidden");
+        drawer.innerHTML = `<div class="muted-small">加载评论与标签…</div>`;
+        await fetchRecordAnnotations(recId, false);
+        renderNotesWidgetInto(drawer, recId, { compact: true });
+      } else {
+        __openCardNotesDrawers.delete(recId);
+        drawer.classList.add("hidden");
+      }
+    });
+  }
+}
+
+function bindCardNotesBars(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll(".card-notes-bar").forEach(bindSingleCardNotesBar);
+}
+
+function renderNotesWidgetInto(container, recordId, opts = {}) {
+  if (!container || !recordId) return;
+  const ann = getCachedAnnotations(recordId) || { tags: [], comments: [], comment_count: 0 };
+  const tags = Array.isArray(ann.tags) ? ann.tags : [];
+  const comments = Array.isArray(ann.comments) ? ann.comments : [];
+  const activeTagSet = new Set(tags.map((t) => t.tag));
+  const getVideoEl = typeof opts.getVideoEl === "function" ? opts.getVideoEl : null;
+
+  const currentTagsHtml = tags.length
+    ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${tags
+        .map(
+          (t) => `<span class="mat-tag-pill is-${esc(t.color || "blue")}" title="${t.created_by_name ? esc(`由 ${t.created_by_name} 标记于 ${t.created_at || ""}`) : ""}">
+            <span>#${esc(t.tag)}</span>
+            ${t.can_delete ? `<button type="button" class="mat-tag-del" data-nw-del-tag="${esc(t.id)}" title="移除标签">×</button>` : ""}
+          </span>`
+        )
+        .join("")}</div>`
+    : "";
+
+  const presetHtml = PRESET_MATERIAL_TAGS.map((p) => {
+    const active = activeTagSet.has(p.tag);
+    return `<button type="button" class="note-preset-btn ${active ? "is-active" : ""}" data-nw-preset-tag="${esc(p.tag)}" data-nw-preset-color="${esc(p.color)}" title="${active ? "已打标" : "点击快捷打标"}">${active ? "✓ " : "+ "}${esc(p.tag)}</button>`;
+  }).join("");
+
+  const commentsHtml = comments.length
+    ? comments
+        .map((c) => {
+          const teamTxt = c.user_team_label ? ` · ${c.user_team_label}` : "";
+          const tsShort = String(c.created_at || "").slice(5, 16);
+          const tcBtn =
+            c.timecode_sec != null
+              ? `<button type="button" class="note-tc-btn mono-num" data-nw-seek="${esc(c.timecode_sec)}" title="点击跳转到 ${esc(formatTimecodeMMSS(c.timecode_sec))}">@${esc(formatTimecodeMMSS(c.timecode_sec))}</button>`
+              : "";
+          return `
+            <div class="note-comment-item">
+              <div class="note-comment-head">
+                <span><span class="note-comment-author">${esc(c.user_name || "同事")}</span>${esc(teamTxt)} · <span class="mono-num">${esc(tsShort)}</span></span>
+                ${c.can_delete ? `<button type="button" class="note-del-btn" data-nw-del-cmt="${esc(c.id)}" title="删除评论">删除</button>` : ""}
+              </div>
+              <div class="note-comment-body">${tcBtn}${esc(c.content)}</div>
+            </div>`;
+        })
+        .join("")
+    : `<div class="muted-small" style="font-size:11.5px;">还没有人记录想法，点击上方快捷标签或写下第一条点评吧～</div>`;
+
+  container.innerHTML = `
+    ${currentTagsHtml}
+    <div class="notes-preset-row">${presetHtml}</div>
+    <div class="notes-tag-input-row">
+      <input type="text" class="notes-tag-input" maxlength="24" placeholder="自定义标签（回车添加，如：仙侠Demo情怀、反转钩子）…" />
+      <button type="button" class="mini-btn nw-add-tag-btn">加标签</button>
+    </div>
+    <div class="notes-comment-form">
+      <textarea class="notes-comment-textarea" maxlength="1000" placeholder="记录你的分析想法、可复用点或修改建议（Ctrl/Cmd+Enter 快速保存）…"></textarea>
+      <div class="notes-comment-actions">
+        ${
+          getVideoEl
+            ? `<label class="notes-tc-pill" title="勾选后自动记录当前视频播放秒数，点击可跳秒回放"><input type="checkbox" class="nw-tc-check" checked /><span>附带当前时间点</span></label>`
+            : `<span class="muted-small" style="font-size:11px;">团队可见 · 自动留存</span>`
+        }
+        <button type="button" class="mini-btn nw-submit-cmt-btn" style="background:var(--brand);color:#fff;border-color:var(--brand);">保存想法</button>
+      </div>
+    </div>
+    <div class="notes-comments-list">${commentsHtml}</div>`;
+
+  // Bind preset tag toggles
+  container.querySelectorAll("[data-nw-preset-tag]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const tagName = btn.dataset.nwPresetTag;
+      const color = btn.dataset.nwPresetColor || "blue";
+      const existing = tags.find((t) => t.tag === tagName);
+      if (existing) {
+        if (existing.can_delete) await deleteMaterialTagApi(recordId, existing.id);
+      } else {
+        await addMaterialTagApi(recordId, tagName, color);
+      }
+    });
+  });
+
+  // Bind delete tag buttons
+  container.querySelectorAll("[data-nw-del-tag]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      deleteMaterialTagApi(recordId, btn.dataset.nwDelTag);
+    });
+  });
+
+  // Bind custom tag input
+  const tagInput = container.querySelector(".notes-tag-input");
+  const addTagBtn = container.querySelector(".nw-add-tag-btn");
+  const submitTag = async () => {
+    const val = (tagInput && tagInput.value || "").trim();
+    if (!val) return;
+    if (addTagBtn) addTagBtn.disabled = true;
+    const ok = await addMaterialTagApi(recordId, val, "blue");
+    if (ok && tagInput) tagInput.value = "";
+    if (addTagBtn) addTagBtn.disabled = false;
+  };
+  addTagBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    submitTag();
+  });
+  tagInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      submitTag();
+    }
+  });
+
+  // Bind comment submission
+  const cmtTa = container.querySelector(".notes-comment-textarea");
+  const cmtBtn = container.querySelector(".nw-submit-cmt-btn");
+  const tcCheck = container.querySelector(".nw-tc-check");
+  const submitComment = async () => {
+    const txt = (cmtTa && cmtTa.value || "").trim();
+    if (!txt) {
+      showToast("请先输入评论想法");
+      return;
+    }
+    let tcSec = null;
+    if (getVideoEl && tcCheck && tcCheck.checked) {
+      const v = getVideoEl();
+      if (v && !v.classList.contains("hidden") && Number.isFinite(v.currentTime) && v.currentTime > 0.2) {
+        tcSec = Math.round(v.currentTime * 10) / 10;
+      }
+    }
+    if (cmtBtn) cmtBtn.disabled = true;
+    const ok = await addMaterialCommentApi(recordId, txt, { timecodeSec: tcSec });
+    if (ok && cmtTa) cmtTa.value = "";
+    if (cmtBtn) cmtBtn.disabled = false;
+  };
+  cmtBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    submitComment();
+  });
+  cmtTa?.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      submitComment();
+    }
+  });
+
+  // Bind comment delete & timecode seek
+  container.querySelectorAll("[data-nw-del-cmt]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      deleteMaterialCommentApi(recordId, btn.dataset.nwDelCmt);
+    });
+  });
+  container.querySelectorAll("[data-nw-seek]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const sec = Number(btn.dataset.nwSeek || 0);
+      if (typeof opts.onSeek === "function") {
+        opts.onSeek(sec);
+      } else if (getVideoEl) {
+        const v = getVideoEl();
+        if (v && !v.classList.contains("hidden")) {
+          v.currentTime = sec;
+          v.play().catch(() => {});
+        }
+      }
+    });
+  });
+}
+
+function renderReportNotesPanel(record) {
+  const panel = $("reportNotesPanel");
+  if (!panel) return;
+  if (!record || !record.id || record.source_label === "拉片示范") {
+    panel.classList.add("hidden");
+    panel.innerHTML = "";
+    return;
+  }
+  if (record.annotations) {
+    seedAnnotationsCacheIfMissing(record.id, record.annotations);
+  }
+  const ann = getCachedAnnotations(record.id) || { tags: [], comments: [], comment_count: 0 };
+  panel.classList.remove("hidden");
+  panel.innerHTML = `
+    <div class="report-notes-head">
+      <span class="report-notes-title">团队评论与灵感标签</span>
+      <span class="tag tag-neutral mono-num">${(ann.tags || []).length} 标签 · ${Number(ann.comment_count || 0)} 评论</span>
+    </div>
+    <div id="reportNotesMount"></div>`;
+  const mount = $("reportNotesMount");
+  if (mount) {
+    renderNotesWidgetInto(mount, record.id, {
+      getVideoEl: () => $("videoPlayer"),
+      onSeek: (sec) => {
+        const vp = $("videoPlayer");
+        if (vp) {
+          vp.currentTime = sec;
+          vp.play().catch(() => {});
+        }
+      },
+    });
+  }
+  if (!ann.loadedFull) {
+    fetchRecordAnnotations(record.id, false);
+  }
+}
+
+/* ============================================================
+ * Multi-Window Draggable & Resizable Quick-Inspect Compare Manager
+ * ============================================================ */
+const QI_MAX_WINDOWS = 6;
+const qiWinMgr = {
+  windows: new Map(), // winId -> winObj
+  topZ: 85,
+  seq: 0,
+  focusedWinId: "",
+  controlsBound: false,
 };
 
-function stopQuickInspectVideo() {
-  const vid = $("qiVideo");
+// Keep backward-compatible shim object for any callers reading qiState
+const qiState = {
+  get recordId() {
+    const fw = qiWinMgr.windows.get(qiWinMgr.focusedWinId);
+    return fw ? fw.recordId : "";
+  },
+  get batch() {
+    const fw = qiWinMgr.windows.get(qiWinMgr.focusedWinId);
+    return fw ? fw.batch : null;
+  },
+};
+
+function updateQiCompareDock() {
+  const dock = $("qiCompareDock");
+  if (!dock) return;
+  const count = qiWinMgr.windows.size;
+  dock.classList.toggle("hidden", count === 0);
+  const cntEl = $("qiDockCount");
+  if (cntEl) cntEl.textContent = `对比小窗 ${count}/${QI_MAX_WINDOWS}`;
+  const tileBtn = $("qiDockTileBtn");
+  if (tileBtn) tileBtn.textContent = count >= 2 ? `并排对比 (${count})` : "居中整理";
+}
+
+function clampWindowRect(left, top, width, height) {
+  const topbarH = document.querySelector(".topbar")?.offsetHeight || 54;
+  const minTop = Math.max(58, topbarH + 6);
+  const w = Math.max(320, Math.min(window.innerWidth - 16, width || 420));
+  const maxL = Math.max(8, window.innerWidth - w - 8);
+  const maxT = Math.max(minTop, window.innerHeight - Math.min(height || 480, 180));
+  return {
+    left: Math.max(8, Math.min(maxL, left)),
+    top: Math.max(minTop, Math.min(maxT, top)),
+    width: w,
+  };
+}
+
+function focusQuickInspectWin(winId, pulse = false) {
+  const w = qiWinMgr.windows.get(winId);
+  if (!w) return;
+  qiWinMgr.topZ += 1;
+  w.zIndex = qiWinMgr.topZ;
+  w.el.style.zIndex = String(w.zIndex);
+  qiWinMgr.focusedWinId = winId;
+  qiWinMgr.windows.forEach((other, id) => {
+    other.el.classList.toggle("is-focused", id === winId);
+  });
+  if (pulse) {
+    w.el.classList.remove("is-pulse");
+    void w.el.offsetWidth;
+    w.el.classList.add("is-pulse");
+  }
+}
+
+function stopWinVideoEl(vid) {
   if (!vid) return;
   try {
     vid.pause();
@@ -8063,189 +8978,225 @@ function stopQuickInspectVideo() {
   }
 }
 
-function closeQuickInspectWin() {
-  const win = $("quickInspectWin");
-  stopQuickInspectVideo();
-  qiState.recordId = "";
-  win?.classList.add("hidden");
+function closeSingleQuickInspectWin(winId) {
+  const w = qiWinMgr.windows.get(winId);
+  if (!w) return;
+  stopWinVideoEl(w.el.querySelector(".qi-video"));
+  w.el.remove();
+  qiWinMgr.windows.delete(winId);
+  if (qiWinMgr.focusedWinId === winId) {
+    let bestId = "";
+    let bestZ = -1;
+    qiWinMgr.windows.forEach((other, id) => {
+      if (other.zIndex > bestZ) {
+        bestZ = other.zIndex;
+        bestId = id;
+      }
+    });
+    qiWinMgr.focusedWinId = bestId;
+    if (bestId) focusQuickInspectWin(bestId, false);
+  }
+  updateQiCompareDock();
 }
 
-function clampQuickInspectPos(left, top) {
-  const win = $("quickInspectWin");
-  if (!win) return { left, top };
-  const w = win.offsetWidth || 440;
-  const h = win.offsetHeight || 520;
+function closeQuickInspectWin(opts = {}) {
+  if (opts && opts.winId) {
+    closeSingleQuickInspectWin(opts.winId);
+    return;
+  }
+  if (opts && opts.recordId) {
+    Array.from(qiWinMgr.windows.values()).forEach((w) => {
+      if (w.recordId === opts.recordId) closeSingleQuickInspectWin(w.id);
+    });
+    return;
+  }
+  Array.from(qiWinMgr.windows.keys()).forEach((id) => closeSingleQuickInspectWin(id));
+}
+
+function tileQuickInspectWindows() {
+  const list = Array.from(qiWinMgr.windows.values());
+  const n = list.length;
+  if (!n) return;
   const topbarH = document.querySelector(".topbar")?.offsetHeight || 54;
-  const minTop = Math.max(58, topbarH + 6);
-  const maxL = Math.max(8, window.innerWidth - w - 8);
-  const maxT = Math.max(minTop, window.innerHeight - Math.min(h, 240));
-  return {
-    left: Math.max(8, Math.min(maxL, left)),
-    top: Math.max(minTop, Math.min(maxT, top)),
-  };
+  const pad = 12;
+  const dockReserve = 62;
+  const availW = Math.max(340, window.innerWidth - pad * 2);
+  const availH = Math.max(360, window.innerHeight - topbarH - pad * 2 - dockReserve);
+  const cols = n === 1 ? 1 : n <= 3 ? n : Math.ceil(n / 2);
+  const rows = Math.ceil(n / cols);
+  const cellW = Math.max(320, Math.floor((availW - pad * (cols - 1)) / cols));
+  const cellH = Math.max(340, Math.floor((availH - pad * (rows - 1)) / rows));
+
+  list.forEach((w, idx) => {
+    w.collapsed = false;
+    w.el.classList.remove("is-collapsed");
+    const colBtn = w.el.querySelector(".qi-collapse-btn");
+    if (colBtn) colBtn.textContent = "收起";
+    const r = Math.floor(idx / cols);
+    const c = idx % cols;
+    const targetW = n === 1 ? Math.min(460, availW) : cellW;
+    const left = n === 1 ? Math.round((window.innerWidth - targetW) / 2) : pad + c * (cellW + pad);
+    const top = topbarH + pad + r * (cellH + pad);
+    w.left = left;
+    w.top = top;
+    w.width = targetW;
+    w.el.style.left = `${left}px`;
+    w.el.style.top = `${top}px`;
+    w.el.style.width = `${targetW}px`;
+    w.el.style.height = `${cellH}px`;
+    w.el.style.maxHeight = `${cellH}px`;
+  });
+  showToast(n >= 2 ? `已将 ${n} 个视频小窗并排平铺对比` : "已整理小窗位置");
+}
+
+function playAllQuickInspectVideos() {
+  let played = 0;
+  qiWinMgr.windows.forEach((w) => {
+    const v = w.el.querySelector(".qi-video");
+    if (v && !v.classList.contains("hidden") && v.src) {
+      if (v.ended) v.currentTime = 0;
+      v.play().catch(() => {});
+      played++;
+    }
+  });
+  if (played) showToast(`已同步播放 ${played} 个视频小窗`);
+}
+
+function pauseAllQuickInspectVideos() {
+  qiWinMgr.windows.forEach((w) => {
+    const v = w.el.querySelector(".qi-video");
+    if (v) {
+      try { v.pause(); } catch {}
+    }
+  });
+}
+
+function muteAllQuickInspectVideos() {
+  let anyUnmuted = false;
+  qiWinMgr.windows.forEach((w) => {
+    if (!w.muted) anyUnmuted = true;
+  });
+  const nextMute = anyUnmuted;
+  qiWinMgr.windows.forEach((w) => {
+    w.muted = nextMute;
+    const v = w.el.querySelector(".qi-video");
+    if (v) v.muted = nextMute;
+    const btn = w.el.querySelector(".qi-mute-btn");
+    if (btn) {
+      btn.classList.toggle("is-muted", nextMute);
+      btn.textContent = nextMute ? "已静" : "声音";
+    }
+  });
+  showToast(nextMute ? "已全部静音（可单独点某个小窗恢复声音）" : "已恢复全部小窗声音");
+}
+
+function computeNextCascadePos(width = 420, height = 590) {
+  const topbarH = document.querySelector(".topbar")?.offsetHeight || 54;
+  const count = qiWinMgr.windows.size;
+  if (count === 0) {
+    return clampWindowRect(window.innerWidth - width - 22, Math.max(topbarH + 14, window.innerHeight - height - 62), width, height);
+  }
+  // Place side-by-side going left first, then cascade cleanly
+  const stepX = Math.min(width + 14, Math.floor((window.innerWidth - 40) / 3));
+  const baseRight = window.innerWidth - width - 22;
+  const slot = count % 3;
+  const rowOffset = Math.floor(count / 3) * 34;
+  const rawLeft = baseRight - slot * stepX;
+  const rawTop = Math.max(topbarH + 14, window.innerHeight - height - 62) - rowOffset;
+  return clampWindowRect(rawLeft, rawTop, width, height);
 }
 
 function initQuickInspectControls() {
-  const win = $("quickInspectWin");
-  const bar = $("quickInspectDragBar");
-  if (!win || !bar) return;
+  if (qiWinMgr.controlsBound) return;
+  qiWinMgr.controlsBound = true;
 
-  let dragging = false;
-  let offsetX = 0;
-  let offsetY = 0;
-
-  bar.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button")) return;
-    dragging = true;
-    const rect = win.getBoundingClientRect();
-    offsetX = e.clientX - rect.left;
-    offsetY = e.clientY - rect.top;
-    win.classList.add("is-dragging");
-    win.style.right = "auto";
-    win.style.bottom = "auto";
-    win.style.left = `${Math.round(rect.left)}px`;
-    win.style.top = `${Math.round(rect.top)}px`;
-    try {
-      bar.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-  });
-
-  bar.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    const pos = clampQuickInspectPos(e.clientX - offsetX, e.clientY - offsetY);
-    qiState.customPos = pos;
-    win.style.left = `${Math.round(pos.left)}px`;
-    win.style.top = `${Math.round(pos.top)}px`;
-  });
-
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    win.classList.remove("is-dragging");
-  };
-  bar.addEventListener("pointerup", endDrag);
-  bar.addEventListener("pointercancel", endDrag);
+  $("qiDockTileBtn")?.addEventListener("click", tileQuickInspectWindows);
+  $("qiDockPlayAllBtn")?.addEventListener("click", playAllQuickInspectVideos);
+  $("qiDockPauseAllBtn")?.addEventListener("click", pauseAllQuickInspectVideos);
+  $("qiDockMuteAllBtn")?.addEventListener("click", muteAllQuickInspectVideos);
+  $("qiDockCloseAllBtn")?.addEventListener("click", () => closeQuickInspectWin({ all: true }));
 
   window.addEventListener("resize", () => {
-    if (!win || win.classList.contains("hidden") || !qiState.customPos) return;
-    const pos = clampQuickInspectPos(qiState.customPos.left, qiState.customPos.top);
-    qiState.customPos = pos;
-    win.style.left = `${Math.round(pos.left)}px`;
-    win.style.top = `${Math.round(pos.top)}px`;
-  });
-
-  $("qiCloseBtn")?.addEventListener("click", closeQuickInspectWin);
-  $("qiOpenFullBtn")?.addEventListener("click", () => {
-    const rid = qiState.recordId;
-    const b = qiState.batch;
-    closeQuickInspectWin();
-    if (!rid) return;
-    if (b) {
-      openRecordFromBatch(b, rid);
-    } else {
-      const navSeq = ++__viewNavSeq;
-      state.activeBatchContext = null;
-      fetch(`/api/history/${encodeURIComponent(rid)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((rec) => {
-          if (rec && navSeq === __viewNavSeq) renderReport(rec);
-        })
-        .catch(() => {});
-    }
-  });
-
-  $("qiPrevBtn")?.addEventListener("click", () => {
-    if (qiState.curIdx > 0) {
-      const prev = qiState.items[qiState.curIdx - 1];
-      if (prev && prev.record_id) {
-        openQuickInspectWin(prev.record_id, { batch: qiState.batch, items: qiState.items, weeklyMap: qiState.weeklyMap });
-      }
-    }
-  });
-  $("qiNextBtn")?.addEventListener("click", () => {
-    if (qiState.curIdx >= 0 && qiState.curIdx < qiState.items.length - 1) {
-      const next = qiState.items[qiState.curIdx + 1];
-      if (next && next.record_id) {
-        openQuickInspectWin(next.record_id, { batch: qiState.batch, items: qiState.items, weeklyMap: qiState.weeklyMap });
-      }
-    }
-  });
-
-  $("qiCopyRowBtn")?.addEventListener("click", () => {
-    const item = qiState.items[qiState.curIdx];
-    const cached = __quickRecordCache.get(qiState.recordId);
-    const target = item || (cached ? {
-      record_id: cached.id,
-      design_id: cached.design_id,
-      material_id: cached.material_id,
-      title: cached.title,
-      plot_summary: ((cached.report || {}).core_logic || {}).overall_flow || "",
-      flow_preview: ((cached.report || {}).flow_chain || []).join(" → "),
-    } : null);
-    if (target) {
-      copyText(formatSingleWeeklyBriefLine(target, qiState.weeklyMap), "已复制该条 3 列周报行（设计ID / 素材名 / 素材节奏逻辑）");
-    }
+    qiWinMgr.windows.forEach((w) => {
+      const clamped = clampWindowRect(w.left, w.top, w.el.offsetWidth || w.width, w.el.offsetHeight || 520);
+      w.left = clamped.left;
+      w.top = clamped.top;
+      w.el.style.left = `${Math.round(clamped.left)}px`;
+      w.el.style.top = `${Math.round(clamped.top)}px`;
+    });
   });
 
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !win.classList.contains("hidden")) {
-      closeQuickInspectWin();
+    if (e.key === "Escape" && qiWinMgr.windows.size > 0) {
+      // Avoid closing if user is typing in an input/textarea or a modal is open
+      const tag = (e.target && e.target.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (!$("perfVideoModal")?.classList.contains("hidden")) return;
+      if (!$("metricsImportModal")?.classList.contains("hidden")) return;
+      if (qiWinMgr.focusedWinId) {
+        closeSingleQuickInspectWin(qiWinMgr.focusedWinId);
+      }
     }
   });
 }
 
-async function openQuickInspectWin(recordId, ctx = {}) {
-  if (!recordId) return;
-  const win = $("quickInspectWin");
-  if (!win) return;
-  hideBatchMatHoverPop();
+async function loadRecordIntoQuickWin(w, recordId, ctx = {}) {
+  if (!w || !recordId) return;
+  const loadToken = ++w.loadToken;
+  w.recordId = recordId;
+  if (ctx.batch !== undefined) w.batch = ctx.batch;
+  if (Array.isArray(ctx.items)) w.items = ctx.items;
+  if (ctx.weeklyMap) w.weeklyMap = ctx.weeklyMap;
+  if (ctx.perfMetrics !== undefined) w.explicitPerf = ctx.perfMetrics;
+  w.curIdx = w.items.findIndex((it) => it.record_id === recordId);
 
-  qiState.recordId = recordId;
-  qiState.batch = ctx.batch || null;
-  qiState.items = Array.isArray(ctx.items) ? ctx.items : [];
-  qiState.weeklyMap = ctx.weeklyMap || {};
-  qiState.curIdx = qiState.items.findIndex((it) => it.record_id === recordId);
+  const prevBtn = w.el.querySelector(".qi-prev-btn");
+  const nextBtn = w.el.querySelector(".qi-next-btn");
+  if (prevBtn) prevBtn.disabled = w.curIdx <= 0;
+  if (nextBtn) nextBtn.disabled = w.curIdx < 0 || w.curIdx >= w.items.length - 1;
 
-  $("qiPrevBtn").disabled = qiState.curIdx <= 0;
-  $("qiNextBtn").disabled = qiState.curIdx < 0 || qiState.curIdx >= qiState.items.length - 1;
+  const vid = w.el.querySelector(".qi-video");
+  const img = w.el.querySelector(".qi-img");
+  const emptyBox = w.el.querySelector(".qi-media-empty");
+  const titleEl = w.el.querySelector(".qi-title");
+  const badgeEl = w.el.querySelector(".qi-id-pill");
+  const metaEl = w.el.querySelector(".qi-meta-row");
+  const perfMount = w.el.querySelector(".qi-perf-mount");
+  const plotEl = w.el.querySelector(".qi-summary-v");
+  const voBox = w.el.querySelector(".qi-vo-box");
+  const voTxt = w.el.querySelector(".qi-vo-v");
+  const segsWrap = w.el.querySelector(".qi-segs-wrap");
+  const segList = w.el.querySelector(".qi-segs-list");
+  const notesMount = w.el.querySelector(".qi-notes-mount");
 
-  // Pause/clear any previous media immediately before async fetch so audio never leaks
-  stopQuickInspectVideo();
-  $("qiImage")?.classList.add("hidden");
-  $("qiMediaEmpty")?.classList.add("hidden");
-
-  // Show immediately while loading
-  win.classList.remove("hidden");
-  if (qiState.customPos) {
-    const pos = clampQuickInspectPos(qiState.customPos.left, qiState.customPos.top);
-    win.style.right = "auto";
-    win.style.bottom = "auto";
-    win.style.left = `${Math.round(pos.left)}px`;
-    win.style.top = `${Math.round(pos.top)}px`;
-  }
+  stopWinVideoEl(vid);
+  img?.classList.add("hidden");
+  emptyBox?.classList.add("hidden");
 
   let rec = __quickRecordCache.get(recordId);
   if (!rec) {
-    $("qiTitleText").textContent = "正在加载素材详情…";
-    $("qiPlotText").textContent = "加载中…";
+    if (titleEl) titleEl.textContent = "正在加载素材详情…";
+    if (plotEl) plotEl.textContent = "加载中…";
     try {
       const r = await fetch(`/api/history/${encodeURIComponent(recordId)}`);
       if (!r.ok) throw new Error("未找到素材记录");
       rec = await r.json();
       setQuickRecordCache(recordId, rec);
     } catch (err) {
-      if (qiState.recordId === recordId) {
-        $("qiPlotText").textContent = err.message;
-        $("qiVideo")?.classList.add("hidden");
-        $("qiImage")?.classList.add("hidden");
-        $("qiMediaEmpty")?.classList.remove("hidden");
+      if (w.loadToken === loadToken) {
+        if (plotEl) plotEl.textContent = err.message;
+        vid?.classList.add("hidden");
+        img?.classList.add("hidden");
+        emptyBox?.classList.remove("hidden");
       }
       return;
     }
   }
-  if (qiState.recordId !== recordId) return; // user clicked another chip while fetching
+  if (w.loadToken !== loadToken || !qiWinMgr.windows.has(w.id)) return;
+
+  if (rec.annotations) {
+    seedAnnotationsCacheIfMissing(recordId, rec.annotations);
+  }
 
   const rep = rec.report || {};
   const media = rec.media_info || {};
@@ -8257,15 +9208,14 @@ async function openQuickInspectWin(recordId, ctx = {}) {
   const did = String(rec.design_id || "").trim();
   const mid = String(rec.material_id || "").trim();
   const primaryId = did || mid || rec.id;
-  // Align #01 badge with full batch card index when inside a batch (even if earlier items failed)
-  let displayIdx = qiState.curIdx >= 0 ? qiState.curIdx + 1 : 0;
-  if (qiState.batch && Array.isArray(qiState.batch.items)) {
-    const rawIdx = qiState.batch.items.findIndex((it) => it.record_id === recordId);
+  let displayIdx = w.curIdx >= 0 ? w.curIdx + 1 : 0;
+  if (w.batch && Array.isArray(w.batch.items)) {
+    const rawIdx = w.batch.items.findIndex((it) => it.record_id === recordId);
     if (rawIdx >= 0) displayIdx = rawIdx + 1;
   }
   const idxTag = displayIdx > 0 ? `#${String(displayIdx).padStart(2, "0")} · ` : "";
-  $("qiBadgePill").textContent = `${idxTag}${primaryId}`;
-  $("qiTitleText").textContent = cleanMaterialTitleForTable(rec.title || "", primaryId);
+  if (badgeEl) badgeEl.textContent = `${idxTag}${primaryId}`;
+  if (titleEl) titleEl.textContent = cleanMaterialTitleForTable(rec.title || "", primaryId);
 
   const metaParts = [
     did ? `设计ID ${did}` : "",
@@ -8274,61 +9224,64 @@ async function openQuickInspectWin(recordId, ctx = {}) {
     media.orientation || "",
     rep.audio_mode || "",
   ].filter(Boolean);
-  $("qiMetaRow").textContent = metaParts.join(" · ");
+  if (metaEl) metaEl.textContent = metaParts.join(" · ");
 
-  // Playable mini video (or image fallback, or clean empty placeholder)
-  const vid = $("qiVideo");
-  const img = $("qiImage");
-  const emptyBox = $("qiMediaEmpty");
-  const safeQiVidUrl = safeMediaPlayUrl(media.video_url);
-  if (safeQiVidUrl) {
+  // Feature 1: Render Spend & Pay Performance Metrics directly inside the floating window!
+  const resolvedPm = resolvePerfMetricsForRecord(recordId, rec, w.batch, w.explicitPerf);
+  if (perfMount) {
+    const canImport = Boolean(w.batch && w.batch.can_edit !== false && state.currentBatch && state.currentBatch.id === w.batch.id);
+    perfMount.innerHTML = renderQiPerfBoxHtml(resolvedPm, { canImport });
+    perfMount.querySelector(".qi-go-import-btn")?.addEventListener("click", () => {
+      openMetricsImportModal();
+    });
+  }
+
+  // Playable mini video
+  const safeQiVidUrl = safeMediaPlayUrl(media.video_url) || safeMediaPlayUrl(resolvedPm && resolvedPm.video_url);
+  if (safeQiVidUrl && vid) {
     emptyBox?.classList.add("hidden");
-    img.classList.add("hidden");
+    img?.classList.add("hidden");
     vid.classList.remove("hidden");
+    vid.muted = Boolean(w.muted);
     vid.poster = frames[0] ? frames[0].url : "";
     vid.dataset.srcUrl = safeQiVidUrl;
     vid.src = safeQiVidUrl;
     vid.load();
-  } else if (frames[0] && frames[0].url) {
-    stopQuickInspectVideo();
+  } else if (frames[0] && frames[0].url && img) {
+    stopWinVideoEl(vid);
     emptyBox?.classList.add("hidden");
-    vid.classList.add("hidden");
+    vid?.classList.add("hidden");
     img.src = frames[0].url;
     img.classList.remove("hidden");
   } else {
-    stopQuickInspectVideo();
-    vid.classList.add("hidden");
-    img.classList.add("hidden");
-    img.removeAttribute("src");
+    stopWinVideoEl(vid);
+    vid?.classList.add("hidden");
+    img?.classList.add("hidden");
+    img?.removeAttribute("src");
     emptyBox?.classList.remove("hidden");
   }
 
-  // What is this video about? Prefer concise weekly brief (record/material before design) -> overall_flow -> flow_chain
+  // Brief plot summary
   const briefLine =
-    qiState.weeklyMap[recordId] ||
-    qiState.weeklyMap[mid] ||
-    qiState.weeklyMap[did] ||
+    (w.weeklyMap && (w.weeklyMap[recordId] || w.weeklyMap[mid] || w.weeklyMap[did])) ||
     core.overall_flow ||
     rep.video_synopsis ||
     (rep.flow_chain || []).join(" → ") ||
     "见下方分镜节点";
-  $("qiPlotText").textContent = briefLine;
+  if (plotEl) plotEl.textContent = briefLine;
 
-  // Opening voiceover preview (if any)
-  const voBox = $("qiVoBox");
-  const voTxt = $("qiVoText");
+  // Opening voiceover
   const voLines = (tr.segments || []).slice(0, 2).map((s) => s.text).filter(Boolean).join(" ");
-  if (voLines) {
+  if (voLines && voBox && voTxt) {
     voTxt.textContent = voLines.slice(0, 80);
     voBox.classList.remove("hidden");
   } else {
-    voBox.classList.add("hidden");
+    voBox?.classList.add("hidden");
   }
 
-  // Clickable segment jump list (click any beat to jump mini video right there!)
-  const segList = $("qiSegsList");
-  if (segs.length) {
-    $("qiSegsWrap").classList.remove("hidden");
+  // Clickable segment beats
+  if (segs.length && segsWrap && segList) {
+    segsWrap.classList.remove("hidden");
     segList.innerHTML = segs
       .map((s) => {
         const st = Number(s.start_sec) || 0;
@@ -8349,8 +9302,321 @@ async function openQuickInspectWin(recordId, ctx = {}) {
       });
     });
   } else {
-    $("qiSegsWrap").classList.add("hidden");
+    segsWrap?.classList.add("hidden");
   }
+
+  // Feature 3: Mount Team Comments & Tags right inside the floating window!
+  if (notesMount) {
+    renderNotesWidgetInto(notesMount, recordId, {
+      compact: true,
+      getVideoEl: () => vid,
+    });
+    const cachedAnn = getCachedAnnotations(recordId);
+    if (!cachedAnn || !cachedAnn.loadedFull) {
+      fetchRecordAnnotations(recordId, false);
+    }
+  }
+}
+
+async function openQuickInspectWin(recordId, ctx = {}) {
+  if (!recordId) return;
+  const layer = $("quickInspectLayer");
+  if (!layer) return;
+  hideBatchMatHoverPop();
+
+  // If this exact recordId is already open in a floating compare window, focus & uncollapse it
+  if (!ctx.forceNew) {
+    for (const w of qiWinMgr.windows.values()) {
+      if (w.recordId === recordId) {
+        if (w.collapsed) {
+          w.collapsed = false;
+          w.el.classList.remove("is-collapsed");
+          const colBtn = w.el.querySelector(".qi-collapse-btn");
+          if (colBtn) colBtn.textContent = "收起";
+        }
+        focusQuickInspectWin(w.id, true);
+        return;
+      }
+    }
+  }
+
+  if (qiWinMgr.windows.size >= QI_MAX_WINDOWS) {
+    showToast(`最多同时打开 ${QI_MAX_WINDOWS} 个视频对比小窗，请先关闭不需要的窗口`);
+    return;
+  }
+
+  const winId = `qiw_${++qiWinMgr.seq}`;
+  const initWidth = 420;
+  const initPos = computeNextCascadePos(initWidth, 600);
+  const el = document.createElement("div");
+  el.className = "quick-inspect-win";
+  el.dataset.winId = winId;
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-label", "视频对比小窗");
+  el.style.left = `${Math.round(initPos.left)}px`;
+  el.style.top = `${Math.round(initPos.top)}px`;
+  el.style.width = `${initPos.width}px`;
+
+  el.innerHTML = `
+    <div class="qi-head" title="按住此处可自由拖拽小窗到屏幕任意位置">
+      <div class="qi-head-left">
+        <span class="qi-grip" aria-hidden="true">
+          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor"><circle cx="3" cy="3" r="1"/><circle cx="7" cy="3" r="1"/><circle cx="3" cy="7" r="1"/><circle cx="7" cy="7" r="1"/><circle cx="3" cy="11" r="1"/><circle cx="7" cy="11" r="1"/></svg>
+        </span>
+        <span class="qi-id-pill mono-num">加载中</span>
+        <span class="qi-title">加载中…</span>
+      </div>
+      <div class="qi-head-actions">
+        <button type="button" class="qi-hdr-icon-btn qi-mute-btn" title="静音 / 恢复声音">声音</button>
+        <button type="button" class="qi-hdr-icon-btn qi-collapse-btn" title="折叠 / 展开小窗">收起</button>
+        <button type="button" class="qi-hdr-btn qi-open-full-btn" title="进入完整双栏深度拆解页">完整拆解</button>
+        <button type="button" class="qi-close-btn" aria-label="关闭小窗" title="关闭（Esc）">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="qi-media-box">
+      <video class="qi-video" controls playsinline preload="metadata"></video>
+      <img class="qi-img hidden" alt="素材画面" />
+      <div class="qi-media-empty hidden">暂无视频/关键帧预览</div>
+    </div>
+    <div class="qi-body">
+      <div class="qi-meta-row mono-num"></div>
+      <div class="qi-perf-mount"></div>
+      <div class="qi-summary-box">
+        <div class="qi-summary-k">这条素材讲什么</div>
+        <div class="qi-summary-v">加载中…</div>
+      </div>
+      <div class="qi-vo-box hidden">
+        <span class="qi-vo-k">开场口播</span>
+        <span class="qi-vo-v"></span>
+      </div>
+      <div class="qi-segs-wrap">
+        <div class="qi-segs-title">剧情分镜节点（点击直接跳秒回放）</div>
+        <div class="qi-segs-list"></div>
+      </div>
+      <div class="qi-notes-box">
+        <div class="qi-notes-head">
+          <span>团队评论与灵感标签</span>
+          <span class="muted-small" style="font-weight:400;">直接留存，全组同步</span>
+        </div>
+        <div class="qi-notes-mount"></div>
+      </div>
+    </div>
+    <div class="qi-foot">
+      <div class="qi-foot-nav">
+        <button type="button" class="mini-btn qi-prev-btn">上一条</button>
+        <button type="button" class="mini-btn qi-next-btn">下一条</button>
+        <button type="button" class="mini-btn qi-spawn-next-btn" title="新开一个小窗加载下一条素材并排对比">+对比下条</button>
+      </div>
+      <button type="button" class="mini-btn qi-copy-row-btn">复制周报行</button>
+    </div>
+    <div class="qi-resize-handle" title="拖拽调整小窗大小"></div>`;
+
+  layer.appendChild(el);
+  const w = {
+    id: winId,
+    recordId,
+    el,
+    batch: ctx.batch || null,
+    items: Array.isArray(ctx.items) ? ctx.items : [],
+    weeklyMap: ctx.weeklyMap || {},
+    explicitPerf: ctx.perfMetrics || null,
+    curIdx: -1,
+    zIndex: qiWinMgr.topZ,
+    collapsed: false,
+    muted: qiWinMgr.windows.size > 0, // Auto-mute 2nd+ windows so audio never clashes by default!
+    left: initPos.left,
+    top: initPos.top,
+    width: initPos.width,
+    loadToken: 0,
+  };
+  qiWinMgr.windows.set(winId, w);
+  focusQuickInspectWin(winId, false);
+  updateQiCompareDock();
+
+  // Reflect initial mute state
+  const muteBtn = el.querySelector(".qi-mute-btn");
+  if (muteBtn && w.muted) {
+    muteBtn.classList.add("is-muted");
+    muteBtn.textContent = "已静";
+  }
+
+  // Click anywhere on window brings to front
+  el.addEventListener("pointerdown", () => focusQuickInspectWin(winId, false));
+
+  // Dragging logic on header bar
+  const bar = el.querySelector(".qi-head");
+  let dragging = false;
+  let dragOx = 0;
+  let dragOy = 0;
+  bar?.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button")) return;
+    dragging = true;
+    const rect = el.getBoundingClientRect();
+    dragOx = e.clientX - rect.left;
+    dragOy = e.clientY - rect.top;
+    el.classList.add("is-dragging");
+    try { bar.setPointerCapture(e.pointerId); } catch {}
+  });
+  bar?.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const pos = clampWindowRect(e.clientX - dragOx, e.clientY - dragOy, el.offsetWidth || w.width, el.offsetHeight || 520);
+    w.left = pos.left;
+    w.top = pos.top;
+    el.style.left = `${Math.round(pos.left)}px`;
+    el.style.top = `${Math.round(pos.top)}px`;
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    el.classList.remove("is-dragging");
+  };
+  bar?.addEventListener("pointerup", endDrag);
+  bar?.addEventListener("pointercancel", endDrag);
+
+  // Corner resize logic
+  const resizeHandle = el.querySelector(".qi-resize-handle");
+  let resizing = false;
+  let startX = 0;
+  let startY = 0;
+  let startW = 0;
+  let startH = 0;
+  resizeHandle?.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    resizing = true;
+    const rect = el.getBoundingClientRect();
+    startX = e.clientX;
+    startY = e.clientY;
+    startW = rect.width;
+    startH = rect.height;
+    el.classList.add("is-dragging");
+    try { resizeHandle.setPointerCapture(e.pointerId); } catch {}
+  });
+  resizeHandle?.addEventListener("pointermove", (e) => {
+    if (!resizing) return;
+    const nextW = Math.max(320, Math.min(window.innerWidth - w.left - 8, startW + (e.clientX - startX)));
+    const nextH = Math.max(320, Math.min(window.innerHeight - w.top - 12, startH + (e.clientY - startY)));
+    w.width = nextW;
+    el.style.width = `${Math.round(nextW)}px`;
+    el.style.height = `${Math.round(nextH)}px`;
+    el.style.maxHeight = `${Math.round(nextH)}px`;
+  });
+  const endResize = () => {
+    if (!resizing) return;
+    resizing = false;
+    el.classList.remove("is-dragging");
+  };
+  resizeHandle?.addEventListener("pointerup", endResize);
+  resizeHandle?.addEventListener("pointercancel", endResize);
+
+  // Header action buttons
+  muteBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    w.muted = !w.muted;
+    const v = el.querySelector(".qi-video");
+    if (v) v.muted = w.muted;
+    muteBtn.classList.toggle("is-muted", w.muted);
+    muteBtn.textContent = w.muted ? "已静" : "声音";
+  });
+
+  const colBtn = el.querySelector(".qi-collapse-btn");
+  colBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    w.collapsed = !w.collapsed;
+    el.classList.toggle("is-collapsed", w.collapsed);
+    colBtn.textContent = w.collapsed ? "展开" : "收起";
+  });
+
+  el.querySelector(".qi-close-btn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeSingleQuickInspectWin(winId);
+  });
+
+  el.querySelector(".qi-open-full-btn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const rid = w.recordId;
+    const b = w.batch;
+    if (!rid) return;
+    if (b) {
+      openRecordFromBatch(b, rid);
+    } else {
+      const navSeq = ++__viewNavSeq;
+      state.activeBatchContext = null;
+      fetch(`/api/history/${encodeURIComponent(rid)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((rec) => {
+          if (rec && navSeq === __viewNavSeq) renderReport(rec);
+        })
+        .catch(() => {});
+    }
+  });
+
+  // Prev / Next in-place navigation
+  el.querySelector(".qi-prev-btn")?.addEventListener("click", () => {
+    if (w.curIdx > 0) {
+      const prev = w.items[w.curIdx - 1];
+      if (prev && prev.record_id) {
+        loadRecordIntoQuickWin(w, prev.record_id, { perfMetrics: prev.perf_metrics || null });
+      }
+    }
+  });
+  el.querySelector(".qi-next-btn")?.addEventListener("click", () => {
+    if (w.curIdx >= 0 && w.curIdx < w.items.length - 1) {
+      const next = w.items[w.curIdx + 1];
+      if (next && next.record_id) {
+        loadRecordIntoQuickWin(w, next.record_id, { perfMetrics: next.perf_metrics || null });
+      }
+    }
+  });
+
+  // Spawn next unopened material into a new side-by-side compare window
+  const spawnBtn = el.querySelector(".qi-spawn-next-btn");
+  if (spawnBtn) {
+    spawnBtn.classList.toggle("hidden", w.items.length < 2);
+    spawnBtn.addEventListener("click", () => {
+      const openedIds = new Set(Array.from(qiWinMgr.windows.values()).map((x) => x.recordId));
+      let candidate = null;
+      for (let i = Math.max(0, w.curIdx + 1); i < w.items.length; i++) {
+        if (w.items[i] && w.items[i].record_id && !openedIds.has(w.items[i].record_id)) {
+          candidate = w.items[i];
+          break;
+        }
+      }
+      if (!candidate) {
+        candidate = w.items.find((it) => it && it.record_id && !openedIds.has(it.record_id));
+      }
+      if (!candidate) {
+        showToast("当前列表里的素材都已打开对比了");
+        return;
+      }
+      openQuickInspectWin(candidate.record_id, {
+        batch: w.batch,
+        items: w.items,
+        weeklyMap: w.weeklyMap,
+        perfMetrics: candidate.perf_metrics || null,
+      });
+    });
+  }
+
+  // Copy 3-column weekly row
+  el.querySelector(".qi-copy-row-btn")?.addEventListener("click", () => {
+    const item = w.items[w.curIdx];
+    const cached = __quickRecordCache.get(w.recordId);
+    const target = item || (cached ? {
+      record_id: cached.id,
+      design_id: cached.design_id,
+      material_id: cached.material_id,
+      title: cached.title,
+      plot_summary: ((cached.report || {}).core_logic || {}).overall_flow || "",
+      flow_preview: ((cached.report || {}).flow_chain || []).join(" → "),
+    } : null);
+    if (target) {
+      copyText(formatSingleWeeklyBriefLine(target, w.weeklyMap), "已复制该条 3 列周报行（设计ID / 素材名 / 素材节奏逻辑）");
+    }
+  });
+
+  await loadRecordIntoQuickWin(w, recordId, ctx);
 }
 
 /* ============================================================
@@ -8540,6 +9806,81 @@ function showAuthGateModal(tab = "login") {
   setTimeout(() => $("authUsernameInput")?.focus(), 40);
 }
 
+function populateAdminOwnerSelects() {
+  const users = Array.isArray(state.adminUsers) ? state.adminUsers : [];
+  const buildOpts = (curVal) => {
+    const opts = [`<option value="">全部成员（全员巡检）</option>`];
+    users.forEach((u) => {
+      const lbl = `${u.display_name || u.username} · ${u.team_label || u.team_group || ""} (${u.records_count || 0}条 / ${u.batches_count || 0}合集)`;
+      opts.push(`<option value="${esc(u.id)}"${curVal === u.id ? " selected" : ""}>${esc(lbl)}</option>`);
+    });
+    opts.push(`<option value="__legacy__"${curVal === "__legacy__" ? " selected" : ""}>历史共享库</option>`);
+    return opts.join("");
+  };
+  const pairs = [
+    ["homeAdminOwnerSelect", state.homeAuditOwnerId || ""],
+    ["libAdminOwnerSelect", state.libAuditOwnerId || ""],
+    ["histAdminOwnerSelect", state.histAuditOwnerId || ""],
+  ];
+  pairs.forEach(([id, val]) => {
+    const el = $(id);
+    if (!el) return;
+    el.innerHTML = buildOpts(val);
+    el.value = val;
+  });
+}
+
+function syncAdminAuditControls() {
+  const isAdm = Boolean(state.currentUser && state.isAdmin);
+  document.querySelectorAll(".admin-only-ctrl").forEach((el) => {
+    el.classList.toggle("hidden", !isAdm);
+  });
+  if (!isAdm) {
+    if (state.homeBatchScope === "admin_all") state.homeBatchScope = "all";
+    if (state.libScope === "admin_all") state.libScope = "all";
+    if (state.historyScope === "admin_all") state.historyScope = "all";
+  }
+  const showHomeSel = isAdm && state.homeBatchScope === "admin_all";
+  const showLibSel = isAdm && state.libScope === "admin_all";
+  const showHistSel = isAdm && state.historyScope === "admin_all";
+  $("homeAdminOwnerSelect")?.classList.toggle("hidden", !showHomeSel);
+  $("libAdminOwnerSelect")?.classList.toggle("hidden", !showLibSel);
+  $("histAdminOwnerSelect")?.classList.toggle("hidden", !showHistSel);
+
+  const banner = $("libAdminAuditBanner");
+  const bannerTxt = $("libAdminAuditText");
+  if (banner) {
+    banner.classList.toggle("hidden", !showLibSel);
+    if (showLibSel && bannerTxt) {
+      const targetId = state.libAuditOwnerId || "";
+      const targetUser = (state.adminUsers || []).find((u) => u.id === targetId);
+      const who = targetUser
+        ? `「${targetUser.display_name || targetUser.username}（${targetUser.team_label || ""}）」`
+        : targetId === "__legacy__"
+        ? "「历史共享库」"
+        : "全员";
+      bannerTxt.textContent = `管理员巡检视角：正在查看${who}的全部素材与合集（含私密项，仅排查只读；点右侧退出即恢复日常干净列表）`;
+    }
+  }
+}
+
+function enterAdminInspectForUser(userId, displayName, batchesCount) {
+  if (!state.isAdmin) return;
+  $("accountModal")?.classList.add("hidden");
+  state.libScope = "admin_all";
+  state.libAuditOwnerId = userId || "";
+  document.querySelectorAll("[data-lib-scope]").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.libScope === "admin_all");
+  });
+  populateAdminOwnerSelects();
+  syncAdminAuditControls();
+  const targetTab = Number(batchesCount || 0) > 0 ? "batches" : "assets";
+  openLibraryView(targetTab, true);
+  if (displayName) {
+    showToast(`已切换至管理员巡检视角：正在查看「${displayName}」的素材与合集`);
+  }
+}
+
 function applyAuthUiState() {
   const u = state.currentUser;
   const chip = $("userProfileBtn");
@@ -8553,10 +9894,17 @@ function applyAuthUiState() {
       if ($("userProfileTeam")) $("userProfileTeam").textContent = u.role === "admin" ? `${u.team_label} · 管理员` : u.team_label;
     }
     if (setBtn) setBtn.classList.toggle("hidden", !state.isAdmin);
+    populateAdminOwnerSelects();
+    syncAdminAuditControls();
     ensureExtToken();
   } else {
     chip?.classList.add("hidden");
     setBtn?.classList.add("hidden");
+    state.adminUsers = [];
+    state.homeAuditOwnerId = "";
+    state.libAuditOwnerId = "";
+    state.histAuditOwnerId = "";
+    syncAdminAuditControls();
     state.extToken = "";
     state.extTokenExp = 0;
     showAuthGateModal(state.hasAnyUser ? "login" : "register");
@@ -8726,6 +10074,8 @@ function renderAdminStorageStats(st) {
 
 function renderAdminUsersTable(users) {
   const wrap = $("adminUsersTableWrap");
+  state.adminUsers = users;
+  populateAdminOwnerSelects();
   if ($("adminUsersCountTag")) $("adminUsersCountTag").textContent = `${users.length} 人`;
   if (!wrap) return;
   if (!users.length) {
@@ -8760,7 +10110,16 @@ function renderAdminUsersTable(users) {
                 <option value="admin" ${u.role === "admin" ? "selected" : ""}>管理员</option>
               </select>
             </td>
-            <td class="mono-num">${esc(u.records_count || 0)} 条 / ${esc(u.batches_count || 0)} 合集</td>
+            <td class="mono-num">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span>${esc(u.records_count || 0)} 条 / ${esc(u.batches_count || 0)} 合集</span>
+                ${
+                  (u.records_count || 0) > 0 || (u.batches_count || 0) > 0
+                    ? `<button type="button" class="mini-btn" data-adm-inspect="${esc(u.id)}" data-adm-inspect-name="${esc(u.display_name)}" data-adm-batches="${esc(u.batches_count || 0)}" title="以管理员巡检视角查看该成员的全部素材与合集（含私密项）">看 TA 素材</button>`
+                    : ""
+                }
+              </div>
+            </td>
             <td>
               <div style="display:flex;gap:6px;align-items:center;">
                 <button type="button" class="mini-btn" data-adm-reset="${esc(u.id)}" data-adm-name="${esc(u.display_name)}">重置密码</button>
@@ -8803,6 +10162,11 @@ function renderAdminUsersTable(users) {
     btn.addEventListener("click", () => {
       const nextActive = btn.dataset.admActive !== "1";
       patchUser(btn.dataset.admToggle, { is_active: nextActive }, nextActive ? "已重新启用该账号" : "已停用该账号");
+    });
+  });
+  wrap.querySelectorAll("[data-adm-inspect]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      enterAdminInspectForUser(btn.dataset.admInspect, btn.dataset.admInspectName, btn.dataset.admBatches);
     });
   });
   wrap.querySelectorAll("[data-adm-reset]").forEach((btn) => {
@@ -9028,23 +10392,54 @@ window.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-home-scope]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.homeBatchScope = btn.dataset.homeScope || "all";
+      if (state.homeBatchScope !== "admin_all") state.homeAuditOwnerId = "";
       document.querySelectorAll("[data-home-scope]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      populateAdminOwnerSelects();
+      syncAdminAuditControls();
       loadHomeBatches();
     });
+  });
+  $("homeAdminOwnerSelect")?.addEventListener("change", (e) => {
+    state.homeAuditOwnerId = e.target.value || "";
+    loadHomeBatches();
   });
   document.querySelectorAll("[data-lib-scope]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.libScope = btn.dataset.libScope || "all";
+      if (state.libScope !== "admin_all") state.libAuditOwnerId = "";
       document.querySelectorAll("[data-lib-scope]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      populateAdminOwnerSelects();
+      syncAdminAuditControls();
       openLibraryView(libState.activeTab || "assets", false);
     });
+  });
+  $("libAdminOwnerSelect")?.addEventListener("change", (e) => {
+    state.libAuditOwnerId = e.target.value || "";
+    syncAdminAuditControls();
+    openLibraryView(libState.activeTab || "assets", false);
+  });
+  $("libExitAdminAuditBtn")?.addEventListener("click", () => {
+    state.libScope = "all";
+    state.libAuditOwnerId = "";
+    document.querySelectorAll("[data-lib-scope]").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.libScope === "all");
+    });
+    syncAdminAuditControls();
+    openLibraryView(libState.activeTab || "assets", false);
   });
   document.querySelectorAll("[data-hist-scope]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.historyScope = btn.dataset.histScope || "all";
+      if (state.historyScope !== "admin_all") state.histAuditOwnerId = "";
       document.querySelectorAll("[data-hist-scope]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      populateAdminOwnerSelects();
+      syncAdminAuditControls();
       openHistoryDrawer($("historySearchInput")?.value || "");
     });
+  });
+  $("histAdminOwnerSelect")?.addEventListener("change", (e) => {
+    state.histAuditOwnerId = e.target.value || "";
+    openHistoryDrawer($("historySearchInput")?.value || "");
   });
 
   $("homeViewAllHistoryBtn")?.addEventListener("click", () => openHistoryDrawer(""));

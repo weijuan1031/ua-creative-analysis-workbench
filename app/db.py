@@ -274,6 +274,33 @@ def init_db(*, auto_migrate: bool = True) -> None:
                     detail TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC);
+
+                CREATE TABLE IF NOT EXISTS material_tags (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    record_id TEXT NOT NULL,
+                    tag TEXT NOT NULL,
+                    color TEXT NOT NULL DEFAULT 'blue',
+                    created_by_user_id TEXT NOT NULL DEFAULT '',
+                    created_by_name TEXT NOT NULL DEFAULT '',
+                    created_by_team TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(record_id, tag)
+                );
+                CREATE INDEX IF NOT EXISTS idx_mat_tags_rec ON material_tags(record_id);
+
+                CREATE TABLE IF NOT EXISTS material_comments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    record_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL DEFAULT '',
+                    user_name TEXT NOT NULL DEFAULT '',
+                    user_team TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    timecode_sec REAL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mat_comments_rec ON material_comments(record_id, created_at DESC);
                 """
             )
             # Idempotent column upgrade for existing DBs created before token_version existed

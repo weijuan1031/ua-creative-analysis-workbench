@@ -286,21 +286,11 @@ def compute_local_batch_stats(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-TEAM_EXPANSION_PLAYBOOK = """
-## 团队历史验证参考库（拓展建议必须优先从中结合本批实际表现选取，并标明依据，严禁凭空乱造无关老掌机或空泛点子！）
-- 高转化仙侠Demo人物池：男主角、女主角、紫衣侠女、紫萱、重楼、景天、韩菱纱、柳梦璃、沈欺霜（跑出来的好素材可直接做「换人物」优化）
-- 可拓展仙侠Demo经典剧情（适合第一人称 AI 还原或序列探索）：比武招亲、仙灵岛求药、高塔副本救人、姬三娘、仙4陵墓、毒气剧情、巫王剧情、李大娘客栈、大盗三娘
-- 已验证/待测画风库：
-  * 剧情类画风：纯写实、二次元动漫、赛璐璐、国漫、Q版、港片武侠；布景可改客栈对打
-  * 人物展示画风：像素、木偶风、JOJO风、手绘风、机甲风；可融入人物 AI 直接口播
-  * 武器展示画风：像素复古（仙1+仙4为主）、黄皮纸、仙侠拆解、AI特效+人物、AI玄幻、巨物、3D画风像素
-  * 玩法探索地图画风：暖色复古像素、平面像素对战、横版像素
-- 已验证界面/外部融合/技能参考：
-  * 界面：瓦罗兰特人物界面、三国志 1-14 人物/登录界面、水墨登录界面换风景/人物/坐骑/武器
-  * 外部单机 RPG 融合：经典单机RPG-A、经典单机RPG-B、经典单机RPG-C、最终幻想
-  * 技能与热梗：闪身步、热门肉鸽游戏技能（学饮刀/排云掌/扫地僧/龙爪手）、憨豆片头、水世界（骑车/开飞机/空中城堡）、奶蛙/高松灯/画地为牢
-- 二创优化方式：武器展示+AI人物口播、好素材横转竖加上下贴福利码、衰退老爆款（如新手村/高塔副本）转作起量片头
-""".strip()
+_EXTERNAL_REF_BOILERPLATE_RE = re.compile(
+    r"团队(?:人物池|画风库|剧情库|参考库|历史验证|武器展示画风库|外部单机\s*RPG\s*融合库)"
+    r"|外部单机\s*RPG\s*融合库|历史验证参考库|团队月度画风/界面参考库",
+    re.I,
+)
 
 
 def _detect_batch_product_context(batch_name: str, records: List[Dict[str, Any]]) -> tuple:
@@ -392,70 +382,68 @@ def _build_trend_prompt(batch_name: str, records: List[Dict[str, Any]], stats: D
             f"- 画幅与时长：竖屏 {stats['vertical_count']} 条 / 横屏 {stats['horizontal_count']} 条；平均时长 {stats['avg_duration_sec']}s（区间 {stats['min_duration_sec']}s ~ {stats['max_duration_sec']}s）\n"
             f"- 声画结构：无口播实机 {stats['non_voiceover_count']} 条 / 口播或台词 {stats['voiceover_count']} 条\n\n"
             f"## 本批 {len(records)} 条素材档案\n{joined_items}\n\n"
-            f"{TEAM_EXPANSION_PLAYBOOK}\n\n"
-            f"## 写作铁律（严格对齐团队月度复盘标准，支持 20~50 条大批量不杂乱！）\n"
+            f"## 写作铁律（严格 100% 基于本批实测素材，严禁混入任何外部未出现内容！）\n"
             f"1. **所有素材必须严格收敛到固定 6 大方向之一**（禁止自己乱造零散分类！只允许使用：`剧情类`、`展示类`、`玩法类`、`解说混剪类`、`福利类`、`IP/星广类`；占比总和约 100%）：\n"
-            f"   - `direction_allocation`：给出每个出现方向的占比、细分层级占比（如 `人物展示 15% · 武器展示 15%`、`仙侠Demo经典剧情 30%`、`序列探索 20%`）以及归属的 `design_ids`（优先填设计ID，无设计ID再填视频ID）。\n"
-            f"2. **`category_deep_dives`（分大类拆解总结与拓展方向）**：**必须覆盖 `direction_allocation` 里每一个出现的大类**（按条数从高到低，不要只写前 2 个！），每类写透：\n"
-            f"   - `representative_ids`：挑 2~4 条最具代表性的设计ID；\n"
-            f"   - `core_formula`：1~2 句总结本类这批为什么能跑、主画风/形式是什么；\n"
-            f"   - `expansion_ideas`：2~3 条可直接落地的拓展建议（维度如 `剧情/人物拓展`、`画风/界面拓展`、`布景/玩法拓展`），**必须优先结合本批实测表现与上方「团队历史验证参考库」来提，并且每条必须填 `basis`（参考依据，8~22字，如 `基于本批 200002+486172 实测 + 团队画风库`），绝不凭空编造！**\n"
-            f"3. **`effective_optimizations`（有效优化手段）**：只提炼本批里真正高频起量、可跨素材复用的优化套路（如：憨豆/水世界/登录界面组合片头、众所周知口播+端游序列、原素材换人物/换画风、横转竖加上下贴福利码、衰退老爆款转作起量片头），**不要把 20 条片头逐条硬分类**！\n"
+            f"   - `direction_allocation`：给出每个出现方向的占比、细分层级占比以及归属的**全部** `design_ids`（优先填设计ID，无设计ID务必填完整的视频ID/抖音ID，不要漏掉任何一条，也不要截断长数字ID！）。\n"
+            f"2. **`category_deep_dives`（分大类拆解总结与批内可复用迭代方向）**：**必须覆盖 `direction_allocation` 里每一个出现的大类**（按条数从高到低），每类写透：\n"
+            f"   - `representative_ids`：挑本类 2~4 条最具代表性的设计ID或完整视频ID；\n"
+            f"   - `core_formula`：1~2 句总结本类这批为什么能跑、本批实际出现的主画风/结构是什么；\n"
+            f"   - `expansion_ideas`：仅限 1~2 条**严格基于本批已有素材提炼的可复用迭代方向**（如把本批 A 素材已验证的开场钩子/口播，与本批 B 素材的实机/结构组合优化），每条 `basis` **只能引用本批真实存在的素材编号**（如 `基于本批 100012 / 486627 实测`）。**绝对禁止混入本批素材里没出现过的角色、剧情、画风、外部游戏，也禁止写「参考团队画风库」「团队人物池」「团队剧情库」等外部概念！如果该大类仅 1~2 条素材且没有扎实的批内对照依据，直接输出空数组 `[]`（宁缺毋滥）！**\n"
+            f"3. **`effective_optimizations`（本批有效优化手段）**：只提炼**本批素材里真实出现过**且可跨素材复用的优化套路，并列出对应的本批素材编号；没有则输出 `[]`，绝不照搬本批没有的套路！\n"
             f"4. **`top_voiceovers`（精选好口播）**：宁缺毋滥，只挑本批真正出彩、可复用的 2~3 句原话好口播（纯谈文案，不混写画面）；无口播素材单列到 `non_voiceover_material_ids`。\n"
-            f"5. **`material_weekly_briefs`（周报表格第 3 列「素材节奏逻辑」）**：必须覆盖本批**全部 {len(records)} 条**素材！每条仅写 1~2 句极简大白话（严格 26~52 字，**严禁换行符**），写清「什么开头/机制 → 什么机关/迷宫/角色展示 → 什么战斗或收尾」，键 `design_id` 填对应设计ID（无设计ID填视频ID）。\n"
-            f"6. 说人话、禁用公文黑话（赋能、抓手、闭环、心智占领、拉满爽感），严禁编造样本里没有的编号。\n"
+            f"5. **`material_weekly_briefs`（周报表格第 3 列「素材节奏逻辑」）**：必须覆盖本批**全部 {len(records)} 条**素材！每条仅写 1~2 句极简大白话（严格 26~52 字，**严禁换行符**），写清「什么开头/机制 → 什么画面/玩法展示 → 什么战斗或收尾」，键 `design_id` 填对应设计ID（无设计ID填完整视频ID）。\n"
+            f"6. 说人话、禁用公文黑话（赋能、抓手、闭环、心智占领、拉满爽感），严禁编造样本里没有的编号或非本批内容。\n"
             f"7. 必须严格输出一个合法 JSON 对象（不要输出额外散文）：\n"
             "```json\n"
             "{\n"
             '  "dominant_trend_tag": "6-14字精炼主趋势标题",\n'
-            '  "executive_verdict": "1-2句核心定调（不超过60字）：下月/下周产出主方向占比建议与核心结论。",\n'
+            '  "executive_verdict": "1-2句核心定调（不超过60字）：基于本批实际占比给出下阶段主方向与结论。",\n'
             '  "direction_allocation": [\n'
             "    {\n"
             '      "direction": "剧情类",\n'
             '      "count": 6,\n'
             '      "ratio_pct": 30,\n'
-            '      "sub_breakdown": "仙侠Demo经典剧情 30%（比武招亲/仙灵岛/高塔副本）",\n'
-            '      "design_ids": ["100012", "486618", "485595"],\n'
-            '      "why_it_works": "1句点透为什么能打（20-34字）"\n'
+            '      "sub_breakdown": "本批实际出现的细分主题占比",\n'
+            '      "design_ids": ["填本类全部素材的设计ID或完整视频ID"],\n'
+            '      "why_it_works": "1句点透本批该类为什么能打（20-34字）"\n'
             "    }\n"
             "  ],\n"
             '  "category_deep_dives": [\n'
             "    {\n"
             '      "direction": "剧情类",\n'
             '      "count": 6,\n'
-            '      "representative_ids": ["100012", "486618", "485595"],\n'
-            '      "core_formula": "1-2句总结本类跑量公式与画风（30-55字）",\n'
+            '      "representative_ids": ["填本类2-4条代表素材ID"],\n'
+            '      "core_formula": "1-2句总结本批该类跑量公式与主画风（30-55字）",\n'
             '      "expansion_ideas": [\n'
-            '        {"dim": "剧情/人物拓展", "basis": "基于本批 100012/486618 + 团队历史验证人物池", "idea": "具体可拓展的剧情或人物方向（22-45字）"},\n'
-            '        {"dim": "画风/界面拓展", "basis": "参考团队月度画风/界面参考库", "idea": "具体可尝试的新画风、界面或布景方向（22-45字）"}\n'
+            '        {"dim": "批内组合迭代", "basis": "基于本批 <真实ID1> / <真实ID2> 实测", "idea": "仅基于本批已验证元素提出的可落地迭代方向（22-45字，无外部虚构内容）"}\n'
             "      ]\n"
             "    }\n"
             "  ],\n"
             '  "effective_optimizations": [\n'
             "    {\n"
-            '      "tag": "高频复用片头",\n'
-            '      "title": "8-14字优化手段标题（如：憨豆/水世界+登录界面组合片头）",\n'
-            '      "design_ids": ["485713", "480265"],\n'
-            '      "how_to": "24-48字讲清怎么用这套手段优化现有好素材或新素材"\n'
+            '      "tag": "批内高频复用",\n'
+            '      "title": "8-14字本批真实出现的优化手段标题",\n'
+            '      "design_ids": ["填对应本批真实ID"],\n'
+            '      "how_to": "24-48字讲清怎么把本批这套打法复用到下一批"\n'
             "    }\n"
             "  ],\n"
             '  "pacing_metrics_note": "1-2句总结整体画幅、时长区间与口播/无口播实机节奏分布（不超过48字）",\n'
             '  "top_voiceovers": [\n'
             "    {\n"
             '      "title": "好口播特点短标题（6-12字）",\n'
-            '      "quote": "引述真实出彩口播原话（10-28字）",\n'
-            '      "design_ids": ["200003"],\n'
+            '      "quote": "引述本批真实出彩口播原话（10-28字）",\n'
+            '      "design_ids": ["填对应本批真实ID"],\n'
             '      "why_good": "1句讲清为什么抓人（18-32字，不写画面）",\n'
             '      "reusable_angle": "1句可复用口播句式（18-32字，不写画面）"\n'
             "    }\n"
             "  ],\n"
-            '  "non_voiceover_material_ids": ["200002"],\n'
+            '  "non_voiceover_material_ids": [],\n'
             '  "non_voiceover_note": "若有无口播素材，1句说明其纯画面/音效推进特点（不超过30字；全有口播则留空）",\n'
             '  "material_weekly_briefs": [\n'
-            '    {"design_id": "200002", "material_id": "视频ID(如有)", "brief": "26-52字极简大白话素材节奏逻辑（无换行），直接贴周报表格第3列"}\n'
+            '    {"design_id": "填设计ID或完整视频ID", "material_id": "视频ID(如有)", "brief": "26-52字极简大白话素材节奏逻辑（无换行），直接贴周报表格第3列"}\n'
             "  ],\n"
-            '  "risk_material_ids": ["200002"],\n'
-            '  "risk_and_fatigue_alert": "1句同质化/衰退预警与应对建议（不超过48字，如旧爆款转起量片头）"\n'
+            '  "risk_material_ids": [],\n'
+            '  "risk_and_fatigue_alert": "1句基于本批样本的同质化/节奏预警与应对建议（不超过48字）"\n'
             "}\n"
             "```"
         )
@@ -477,9 +465,9 @@ def _build_trend_prompt(batch_name: str, records: List[Dict[str, Any]], stats: D
         f"  * **养成攻略**（阵容搭配/角色强度/战力养成/实战推图）\n"
         f"  * **经典剧情**（名场面还原/第一人称 POV/角色冲突剧情）\n"
         f"  * **福利引导**（连抽福利/礼包码/零氪起号/大字报转化）\n\n"
-        f"## 写作铁律\n"
-        f"1. `direction_allocation` 仅允许使用固定 6 大方向，并输出 `sub_tiers` 数组（如 `[{{\"label\": \"单机探索\", \"count\": 3, \"ratio_pct\": 25}}]`）与 `sub_breakdown` 摘要及归属 `design_ids`。\n"
-        f"2. `category_deep_dives` 必须覆盖 `direction_allocation` 中每一个出现的大类，给出 `representative_ids`、`core_formula` 与 2~3 条紧扣《{product_name}》本批样本的 `expansion_ideas`（每条附 `basis` 参考依据）。\n"
+        f"## 写作铁律（严格 100% 基于本批实测素材，严禁混入任何外部未出现内容！）\n"
+        f"1. `direction_allocation` 仅允许使用固定 6 大方向，并输出 `sub_tiers` 数组（如 `[{{\"label\": \"单机探索\", \"count\": 3, \"ratio_pct\": 25}}]`）与 `sub_breakdown` 摘要及归属的**全部** `design_ids`（无设计ID务必填完整视频ID/抖音ID，不要漏掉也不要截断）。\n"
+        f"2. `category_deep_dives` 必须覆盖 `direction_allocation` 中每一个出现的大类，给出 `representative_ids`、`core_formula` 与 1~2 条**严格基于本批已有样本提炼的** `expansion_ideas`（每条 `basis` 只能引用本批真实存在的素材编号，严禁混入本批未出现的角色/画风/外部参考库；样本不足直接输出 `[]`）。\n"
         f"3. `effective_optimizations` 提炼本批可跨素材复用的高频起量优化手段。\n"
         f"4. `top_voiceovers` 精选 2~3 句真实出彩的原话好口播；无口播素材单列 `non_voiceover_material_ids`。\n"
         f"5. `material_weekly_briefs` 必须覆盖本批全部 {len(records)} 条素材（每条 26~52 字大白话，严禁换行符，填 `design_id` 与 `material_id`）。\n"
@@ -801,6 +789,21 @@ def generate_batch_trend_report(
     dives = parsed.get("category_deep_dives")
     if not isinstance(dives, list):
         dives = []
+    # Strip any external/non-batch boilerplate ideas (e.g. legacy 团队画风库/团队人物池/团队剧情库)
+    for d_item in dives:
+        if not isinstance(d_item, dict):
+            continue
+        raw_exps = d_item.get("expansion_ideas")
+        if isinstance(raw_exps, list):
+            cleaned_exps = []
+            for ex in raw_exps:
+                if not isinstance(ex, dict):
+                    continue
+                probe = f"{ex.get('basis') or ''} {ex.get('idea') or ''}"
+                if _EXTERNAL_REF_BOILERPLATE_RE.search(probe):
+                    continue
+                cleaned_exps.append(ex)
+            d_item["expansion_ideas"] = cleaned_exps
     # Guarantee every active direction from direction_allocation has a matching tab in category_deep_dives
     existing_dive_dirs = {str(d.get("direction") or "").strip() for d in dives if isinstance(d, dict)}
     for a in alloc:

@@ -806,9 +806,20 @@ def visibility_label(visibility: str, visible_teams: Optional[List[str]] = None)
     return "全组公开"
 
 
-def can_view_entity(user: Optional[Dict[str, Any]], entity: Optional[Dict[str, Any]]) -> bool:
+def is_admin_user(user: Optional[Dict[str, Any]]) -> bool:
+    return bool(user and str(user.get("role") or "").strip().lower() == "admin")
+
+
+def can_view_entity(
+    user: Optional[Dict[str, Any]],
+    entity: Optional[Dict[str, Any]],
+    *,
+    allow_admin_audit: bool = False,
+) -> bool:
     if not user or not entity:
         return False
+    if allow_admin_audit and is_admin_user(user):
+        return True
     uid = str(user.get("id") or "")
     u_team = str(user.get("team_group") or "")
     owner_id = str(entity.get("owner_user_id") or "")
@@ -818,7 +829,7 @@ def can_view_entity(user: Optional[Dict[str, Any]], entity: Optional[Dict[str, A
     if vis == "public":
         return True
     if vis == "private":
-        # Strictly owner-only: even admin cannot view another user's private records/batches!
+        # Strictly owner-only in normal views; admins only bypass via explicit on-demand audit mode.
         return False
     if vis == "team":
         v_teams = entity.get("visible_teams")
@@ -918,10 +929,13 @@ def can_view_record(
     rec: Optional[Dict[str, Any]],
     *,
     batch_granted_ids: Optional[Set[str]] = None,
+    allow_admin_audit: bool = False,
 ) -> bool:
     if not user or not rec:
         return False
-    if can_view_entity(user, rec):
+    if allow_admin_audit and is_admin_user(user):
+        return True
+    if can_view_entity(user, rec, allow_admin_audit=False):
         return True
     rid = str(rec.get("id") or "").strip()
     if not rid:
@@ -936,17 +950,30 @@ def filter_by_scope(
     scope: str = "all",
     *,
     team_filter: str = "",
+    owner_user_id: str = "",
 ) -> List[Dict[str, Any]]:
     sc = str(scope or "all").strip().lower()
     tf = str(team_filter or "").strip()
+    of = str(owner_user_id or "").strip()
     uid = str(user.get("id") or "")
+    is_adm = is_admin_user(user)
+    is_audit_scope = is_adm and sc == "admin_all"
     out: List[Dict[str, Any]] = []
     for item in items:
-        if not can_view_entity(user, item):
+        if not can_view_entity(user, item, allow_admin_audit=is_audit_scope):
             continue
         vis = str(item.get("visibility") or "public").strip().lower()
         owner_id = str(item.get("owner_user_id") or "")
-        if sc == "mine":
+        if sc == "admin_all":
+            if not is_adm:
+                continue
+            if of:
+                if of == "__legacy__":
+                    if owner_id:
+                        continue
+                elif owner_id != of:
+                    continue
+        elif sc == "mine":
             if owner_id != uid:
                 continue
         elif sc == "private":
