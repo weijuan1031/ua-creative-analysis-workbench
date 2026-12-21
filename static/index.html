@@ -16,7 +16,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=20261217b" />
+  <link rel="stylesheet" href="/static/style.css?v=20261218a" />
 </head>
 <body>
   <!-- Full-window drag overlay -->
@@ -1308,11 +1308,12 @@
   <div id="quickInspectLayer" class="quick-inspect-layer" aria-label="多开视频对比小窗层"></div>
   <div id="qiCompareDock" class="qi-compare-dock hidden" role="toolbar" aria-label="多开对比小窗控制条">
     <span id="qiDockCount" class="qi-dock-count mono-num">对比小窗 0/6</span>
+    <button id="qiDockPinAllBtn" type="button" class="qi-dock-btn" title="一键置顶或取消置顶全部小窗，置顶后退出合集/切换合集不会消失">全部置顶</button>
     <button id="qiDockTileBtn" type="button" class="qi-dock-btn" title="自动等宽并排平铺所有小窗对比观看">并排对比</button>
     <button id="qiDockPlayAllBtn" type="button" class="qi-dock-btn" title="同步播放所有已开视频小窗">同步播放</button>
     <button id="qiDockPauseAllBtn" type="button" class="qi-dock-btn" title="暂停所有视频小窗">全部暂停</button>
     <button id="qiDockMuteAllBtn" type="button" class="qi-dock-btn" title="一键静音所有视频小窗">全静音</button>
-    <button id="qiDockCloseAllBtn" type="button" class="qi-dock-btn is-danger" title="关闭全部对比小窗">全部关闭</button>
+    <button id="qiDockCloseAllBtn" type="button" class="qi-dock-btn is-danger" title="关闭全部对比小窗（含已置顶）">全部关闭</button>
   </div>
 
   <!-- Floating Hover Preview for Material ID Chips -->
@@ -1577,6 +1578,6 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261217c"></script>
+  <script src="/static/app.js?v=20261218a"></script>
 </body>
 </html>

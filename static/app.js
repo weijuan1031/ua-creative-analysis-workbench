@@ -5716,6 +5716,7 @@ function renderBatchView(batch, { fromPoll = false } = {}) {
   state.currentBatch = batch;
   if (prevBatchId && prevBatchId !== batch.id) {
     state.batchUserTagFilter = "all";
+    closeQuickInspectWin({ keepPinned: true });
   }
   (batch.items || []).forEach((it) => {
     if (it.record_id && it.annotations) {
@@ -8907,6 +8908,7 @@ const QI_MAX_WINDOWS = 6;
 const qiWinMgr = {
   windows: new Map(), // winId -> winObj
   topZ: 85,
+  pinnedTopZ: 160,
   seq: 0,
   focusedWinId: "",
   controlsBound: false,
@@ -8928,9 +8930,21 @@ function updateQiCompareDock() {
   const dock = $("qiCompareDock");
   if (!dock) return;
   const count = qiWinMgr.windows.size;
+  let pinnedCnt = 0;
+  qiWinMgr.windows.forEach((w) => {
+    if (w.pinned) pinnedCnt++;
+  });
   dock.classList.toggle("hidden", count === 0);
   const cntEl = $("qiDockCount");
-  if (cntEl) cntEl.textContent = `对比小窗 ${count}/${QI_MAX_WINDOWS}`;
+  if (cntEl) {
+    cntEl.textContent = pinnedCnt > 0 ? `对比小窗 ${count}/${QI_MAX_WINDOWS} · 已置顶 ${pinnedCnt}` : `对比小窗 ${count}/${QI_MAX_WINDOWS}`;
+  }
+  const pinAllBtn = $("qiDockPinAllBtn");
+  if (pinAllBtn) {
+    const allPinned = count > 0 && pinnedCnt === count;
+    pinAllBtn.textContent = allPinned ? "取消全置顶" : "全部置顶";
+    pinAllBtn.classList.toggle("is-pinned-active", allPinned);
+  }
   const tileBtn = $("qiDockTileBtn");
   if (tileBtn) tileBtn.textContent = count >= 2 ? `并排对比 (${count})` : "居中整理";
 }
@@ -8951,8 +8965,35 @@ function clampWindowRect(left, top, width, height) {
 function focusQuickInspectWin(winId, pulse = false) {
   const w = qiWinMgr.windows.get(winId);
   if (!w) return;
-  qiWinMgr.topZ += 1;
-  w.zIndex = qiWinMgr.topZ;
+  if (w.pinned) {
+    qiWinMgr.pinnedTopZ = Math.min(244, qiWinMgr.pinnedTopZ + 1);
+    if (qiWinMgr.pinnedTopZ >= 244) {
+      let z = 160;
+      Array.from(qiWinMgr.windows.values())
+        .filter((x) => x.pinned && x.id !== winId)
+        .sort((a, b) => a.zIndex - b.zIndex)
+        .forEach((x) => {
+          x.zIndex = ++z;
+          x.el.style.zIndex = String(x.zIndex);
+        });
+      qiWinMgr.pinnedTopZ = ++z;
+    }
+    w.zIndex = qiWinMgr.pinnedTopZ;
+  } else {
+    qiWinMgr.topZ = Math.min(114, qiWinMgr.topZ + 1);
+    if (qiWinMgr.topZ >= 114) {
+      let z = 85;
+      Array.from(qiWinMgr.windows.values())
+        .filter((x) => !x.pinned && x.id !== winId)
+        .sort((a, b) => a.zIndex - b.zIndex)
+        .forEach((x) => {
+          x.zIndex = ++z;
+          x.el.style.zIndex = String(x.zIndex);
+        });
+      qiWinMgr.topZ = ++z;
+    }
+    w.zIndex = qiWinMgr.topZ;
+  }
   w.el.style.zIndex = String(w.zIndex);
   qiWinMgr.focusedWinId = winId;
   qiWinMgr.windows.forEach((other, id) => {
@@ -8963,6 +9004,41 @@ function focusQuickInspectWin(winId, pulse = false) {
     void w.el.offsetWidth;
     w.el.classList.add("is-pulse");
   }
+}
+
+function setQuickInspectPin(winId, pinned, { silent = false } = {}) {
+  const w = qiWinMgr.windows.get(winId);
+  if (!w) return;
+  w.pinned = Boolean(pinned);
+  w.el.classList.toggle("is-pinned", w.pinned);
+  const pinBtn = w.el.querySelector(".qi-pin-btn");
+  if (pinBtn) {
+    pinBtn.classList.toggle("is-pinned", w.pinned);
+    pinBtn.setAttribute("aria-pressed", String(w.pinned));
+    pinBtn.title = w.pinned
+      ? "已强制置顶（退出或切换合集不会消失，始终显示在最上层；点击取消置顶）"
+      : "点击强制置顶（跨合集对比时不消失，始终在最上层）";
+    const lbl = pinBtn.querySelector(".qi-pin-lbl");
+    if (lbl) lbl.textContent = w.pinned ? "已置顶" : "置顶";
+  }
+  const pinHint = w.el.querySelector(".qi-batch-pin-hint");
+  if (pinHint) {
+    pinHint.classList.toggle("hidden", !w.pinned);
+  }
+  focusQuickInspectWin(winId, false);
+  updateQiCompareDock();
+  if (!silent) {
+    showToast(w.pinned ? "已强制置顶：退出或切换其他合集时该对比小窗会持续保留" : "已取消置顶");
+  }
+}
+
+function togglePinAllQuickInspectWindows() {
+  const list = Array.from(qiWinMgr.windows.values());
+  if (!list.length) return;
+  const allPinned = list.every((w) => w.pinned);
+  const nextPin = !allPinned;
+  list.forEach((w) => setQuickInspectPin(w.id, nextPin, { silent: true }));
+  showToast(nextPin ? `已将全部 ${list.length} 个小窗强制置顶（可跨合集对比）` : "已取消全部小窗置顶");
 }
 
 function stopWinVideoEl(vid) {
@@ -9010,7 +9086,11 @@ function closeQuickInspectWin(opts = {}) {
     });
     return;
   }
-  Array.from(qiWinMgr.windows.keys()).forEach((id) => closeSingleQuickInspectWin(id));
+  const keepPinned = Boolean(opts && opts.keepPinned);
+  Array.from(qiWinMgr.windows.values()).forEach((w) => {
+    if (keepPinned && w.pinned) return;
+    closeSingleQuickInspectWin(w.id);
+  });
 }
 
 function tileQuickInspectWindows() {
@@ -9110,6 +9190,7 @@ function initQuickInspectControls() {
   if (qiWinMgr.controlsBound) return;
   qiWinMgr.controlsBound = true;
 
+  $("qiDockPinAllBtn")?.addEventListener("click", togglePinAllQuickInspectWindows);
   $("qiDockTileBtn")?.addEventListener("click", tileQuickInspectWindows);
   $("qiDockPlayAllBtn")?.addEventListener("click", playAllQuickInspectVideos);
   $("qiDockPauseAllBtn")?.addEventListener("click", pauseAllQuickInspectVideos);
@@ -9133,8 +9214,15 @@ function initQuickInspectControls() {
       if (tag === "INPUT" || tag === "TEXTAREA") return;
       if (!$("perfVideoModal")?.classList.contains("hidden")) return;
       if (!$("metricsImportModal")?.classList.contains("hidden")) return;
-      if (qiWinMgr.focusedWinId) {
-        closeSingleQuickInspectWin(qiWinMgr.focusedWinId);
+      const focused = qiWinMgr.windows.get(qiWinMgr.focusedWinId);
+      if (focused && !focused.pinned) {
+        closeSingleQuickInspectWin(focused.id);
+      } else {
+        // Only close the topmost unpinned window on Esc; pinned windows require explicit × click
+        const unpinned = Array.from(qiWinMgr.windows.values())
+          .filter((w) => !w.pinned)
+          .sort((a, b) => b.zIndex - a.zIndex);
+        if (unpinned.length) closeSingleQuickInspectWin(unpinned[0].id);
       }
     }
   });
@@ -9226,8 +9314,24 @@ async function loadRecordIntoQuickWin(w, recordId, ctx = {}) {
   ].filter(Boolean);
   if (metaEl) metaEl.textContent = metaParts.join(" · ");
 
+  // Show source batch bar so cross-batch comparison clearly labels each channel/collection
+  const batchBar = w.el.querySelector(".qi-batch-source-bar");
+  const batchNameEl = w.el.querySelector(".qi-batch-source-name");
+  const batchPinHint = w.el.querySelector(".qi-batch-pin-hint");
+  if (batchBar && batchNameEl) {
+    if (w.batch && w.batch.name) {
+      batchNameEl.textContent = `来源合集：${w.batch.name}`;
+      batchNameEl.title = w.batch.name;
+      batchBar.classList.remove("hidden");
+      if (batchPinHint) batchPinHint.classList.toggle("hidden", !w.pinned);
+    } else {
+      batchBar.classList.add("hidden");
+    }
+  }
+
   // Feature 1: Render Spend & Pay Performance Metrics directly inside the floating window!
   const resolvedPm = resolvePerfMetricsForRecord(recordId, rec, w.batch, w.explicitPerf);
+  if (resolvedPm && !w.explicitPerf) w.explicitPerf = resolvedPm;
   if (perfMount) {
     const canImport = Boolean(w.batch && w.batch.can_edit !== false && state.currentBatch && state.currentBatch.id === w.batch.id);
     perfMount.innerHTML = renderQiPerfBoxHtml(resolvedPm, { canImport });
@@ -9324,10 +9428,13 @@ async function openQuickInspectWin(recordId, ctx = {}) {
   if (!layer) return;
   hideBatchMatHoverPop();
 
-  // If this exact recordId is already open in a floating compare window, focus & uncollapse it
+  // If this exact (recordId + source batch) is already open, focus & uncollapse it.
+  // Opening the SAME video from a DIFFERENT batch opens a second window so users can compare its spend/pay across channels!
+  const targetBatchId = String((ctx.batch && ctx.batch.id) || "");
   if (!ctx.forceNew) {
     for (const w of qiWinMgr.windows.values()) {
-      if (w.recordId === recordId) {
+      const winBatchId = String((w.batch && w.batch.id) || "");
+      if (w.recordId === recordId && winBatchId === targetBatchId) {
         if (w.collapsed) {
           w.collapsed = false;
           w.el.classList.remove("is-collapsed");
@@ -9367,6 +9474,10 @@ async function openQuickInspectWin(recordId, ctx = {}) {
         <span class="qi-title">加载中…</span>
       </div>
       <div class="qi-head-actions">
+        <button type="button" class="qi-pin-btn" aria-pressed="false" title="点击强制置顶（跨合集对比时不消失，始终显示在最上层）">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-1.5 1.5-1-.5-2.5 2.5.5 2-1.5 1.5-2.5-2.5L2 14l3-3L2.5 8.5 4 7l2 .5L8.5 5l-.5-1L9.5 2.5z"/></svg>
+          <span class="qi-pin-lbl">置顶</span>
+        </button>
         <button type="button" class="qi-hdr-icon-btn qi-mute-btn" title="静音 / 恢复声音">声音</button>
         <button type="button" class="qi-hdr-icon-btn qi-collapse-btn" title="折叠 / 展开小窗">收起</button>
         <button type="button" class="qi-hdr-btn qi-open-full-btn" title="进入完整双栏深度拆解页">完整拆解</button>
@@ -9381,6 +9492,10 @@ async function openQuickInspectWin(recordId, ctx = {}) {
       <div class="qi-media-empty hidden">暂无视频/关键帧预览</div>
     </div>
     <div class="qi-body">
+      <div class="qi-batch-source-bar hidden">
+        <span class="qi-batch-source-name"></span>
+        <span class="qi-batch-pin-hint hidden">已置顶</span>
+      </div>
       <div class="qi-meta-row mono-num"></div>
       <div class="qi-perf-mount"></div>
       <div class="qi-summary-box">
@@ -9421,9 +9536,10 @@ async function openQuickInspectWin(recordId, ctx = {}) {
     batch: ctx.batch || null,
     items: Array.isArray(ctx.items) ? ctx.items : [],
     weeklyMap: ctx.weeklyMap || {},
-    explicitPerf: ctx.perfMetrics || null,
+    explicitPerf: ctx.perfMetrics || resolvePerfMetricsForRecord(recordId, null, ctx.batch || null, null),
     curIdx: -1,
     zIndex: qiWinMgr.topZ,
+    pinned: Boolean(ctx.pinned),
     collapsed: false,
     muted: qiWinMgr.windows.size > 0, // Auto-mute 2nd+ windows so audio never clashes by default!
     left: initPos.left,
@@ -9511,6 +9627,15 @@ async function openQuickInspectWin(recordId, ctx = {}) {
   resizeHandle?.addEventListener("pointercancel", endResize);
 
   // Header action buttons
+  const pinBtn = el.querySelector(".qi-pin-btn");
+  pinBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setQuickInspectPin(winId, !w.pinned);
+  });
+  if (w.pinned) {
+    setQuickInspectPin(winId, true, { silent: true });
+  }
+
   muteBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
     w.muted = !w.muted;
@@ -10861,7 +10986,7 @@ window.addEventListener("DOMContentLoaded", () => {
     $("reportSection").classList.add("hidden");
     $("batchViewSection")?.classList.add("hidden");
     $("libraryViewSection")?.classList.add("hidden");
-    closeQuickInspectWin();
+    closeQuickInspectWin({ keepPinned: true });
     state.activeBatchContext = null;
     setWorkspaceMode("home");
     loadHomeBatches();
